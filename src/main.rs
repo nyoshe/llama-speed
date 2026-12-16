@@ -10,7 +10,7 @@ const DEFAULT_PROMPT: &str = "Write a detailed explanation of how large language
 
 #[derive(Parser)]
 #[command(
-    name = "llama-speed-tester",
+    name = "llama-speed",
     about = "Test token generation speed on a llama-swap server"
 )]
 struct Cli {

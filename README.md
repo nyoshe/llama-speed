@@ -1,4 +1,4 @@
-# llama-speed-tester
+# llama-speed
 
 CLI tool to measure token generation speed on a llama-swap server.
 Defaults to dosei (`http://dosei:18020`); override with `--url` or
@@ -7,22 +7,22 @@ Defaults to dosei (`http://dosei:18020`); override with `--url` or
 ## Usage
 
 ```sh
-cargo build --release
+./build.sh
 
 # list models and their load status
-./target/release/llama-speed-tester list
+./llama-speed list
 
 # test a model (cold loads can take a while; first run includes model load)
-./target/release/llama-speed-tester test "Qwen4-35B-A3B KF4"
+./llama-speed test "Qwen4-35B-A3B KF4"
 
 # 3 runs, report average speed
-./target/release/llama-speed-tester test "Qwen4-35B-A3B KF4" --repeat 3
+./llama-speed test "Qwen4-35B-A3B KF4" --repeat 3
 
 # skip reasoning tokens for raw generation speed (reasoning models)
-./target/release/llama-speed-tester test Edge0-145B --no-think
+./llama-speed test Edge0-145B --no-think
 
 # machine-readable output
-./target/release/llama-speed-tester test "Qwen4-35B-A3B KF4" --json
+./llama-speed test "Qwen4-35B-A3B KF4" --json
 ```
 
 ## Metrics

@@ -1,5 +1,5 @@
 [package]
-name = "llama-speed-tester"
+name = "llama-speed"
 version = "0.1.0"
 edition = "2021"
 description = "Test token generation speed on a llama-swap server"
