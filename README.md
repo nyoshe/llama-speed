@@ -71,13 +71,13 @@ The report aggregates runs into per-workload averages plus an overall
 average:
 
 ```
-workload    runs    avg tok/s   avg TTFT avg tokens
----------------------------------------------------
-agentic        3       317.50      0.08s        75
-prose          3       274.06      0.05s       871
-code           3       407.83      0.08s      2878
----------------------------------------------------
-ALL            9       333.13      0.07s       871
+ workload   |    avg tok/s |   avg TTFT | avg tokens
+----------------------------------------------------
+ agentic    |       388.95 |      0.10s |         82
+ prose      |       284.83 |      0.04s |       1405
+ code       |       394.00 |      0.08s |       4591
+----------------------------------------------------
+ ALL        |       355.93 |      0.07s |       2026
 ```
 
 A `tok/s` of `-` means the generation window was too short (<50 ms, e.g.

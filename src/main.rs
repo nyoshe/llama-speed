@@ -579,8 +579,8 @@ fn report(base: &str, args: &TestArgs, results: &[StreamResult]) -> Result<()> {
     }
 
     let header = format!(
-        "{:<10} {:>5} {:>12} {:>10} {:>9}",
-        "workload", "runs", "avg tok/s", "avg TTFT", "avg tokens"
+        " {:<10} | {:>12} | {:>10} | {:>10}",
+        "workload", "avg tok/s", "avg TTFT", "avg tokens"
     );
     println!("{header}");
     println!("{}", "-".repeat(header.len()));
@@ -594,10 +594,10 @@ fn report(base: &str, args: &TestArgs, results: &[StreamResult]) -> Result<()> {
             .iter()
             .filter(|r| r.workload.as_deref().unwrap_or("default") == *name)
             .collect();
-        let (rate, ttft, tokens) = aggregate(&rows, &mut all_rates, &mut all_ttfts, &mut all_tokens);
+        let (rate, ttft, tokens) =
+            aggregate(&rows, &mut all_rates, &mut all_ttfts, &mut all_tokens);
         println!(
-            "{name:<10} {:>5} {:>12} {:>10} {:>9}",
-            rows.len(),
+            " {name:<10} | {:>12} | {:>10} | {:>10}",
             match rate {
                 Some(v) => format!("{v:.2}"),
                 None => "-".to_string(),
@@ -610,9 +610,8 @@ fn report(base: &str, args: &TestArgs, results: &[StreamResult]) -> Result<()> {
     println!("{}", "-".repeat(header.len()));
     let overall = mean(&all_rates);
     println!(
-        "{:<10} {:>5} {:>12} {:>10} {:>9}",
+        " {:<10} | {:>12} | {:>10} | {:>10}",
         "ALL",
-        results.len(),
         match overall {
             Some(v) => format!("{v:.2}"),
             None => "-".to_string(),
