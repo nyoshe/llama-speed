@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 
 const DEFAULT_URL: &str = "http://dosei:18020";
 const DEFAULT_PROMPT: &str = "Write a detailed explanation of how large language model inference works, covering prompt processing and token generation.";
+/// Minimum generation window for a tokens/sec figure; shorter bursts (e.g.
+/// tiny tool-call replies) are too noisy to divide by.
+const RATE_MIN_S: f64 = 0.05;
 
 #[derive(Parser)]
 #[command(
@@ -101,6 +104,8 @@ struct RunMetrics {
     chunks: u64,
     tok_per_s: Option<f64>,
     rate_basis: Option<String>,
+    scenario: Option<String>,
+    #[serde(default)]
     was_cold: bool,
 }
 
@@ -211,13 +216,9 @@ async fn cmd_list(client: &reqwest::Client, base: &str, json: bool) -> Result<()
     Ok(())
 }
 
-/// Load a workload by preset name (resolved against ./workloads and the
-/// directory next to the executable) or by direct file path.
-fn load_workload(name: Option<&str>) -> Result<Vec<Scenario>> {
-    let Some(name) = name else {
-        return Ok(Vec::new());
-    };
-
+/// Resolve a workload name to a file, looking next to the cwd and the
+/// executable.
+fn find_workload_path(name: &str) -> Option<std::path::PathBuf> {
     let mut candidates: Vec<std::path::PathBuf> = vec![
         std::path::PathBuf::from(format!("{name}.json")),
         std::path::PathBuf::from(format!("workloads/{name}.json")),
@@ -228,24 +229,39 @@ fn load_workload(name: Option<&str>) -> Result<Vec<Scenario>> {
             candidates.push(dir.join("workloads").join(format!("{name}.json")));
         }
     }
+    candidates.into_iter().find(|p| p.is_file())
+}
 
-    let path = candidates.iter().find(|p| p.is_file()).with_context(|| {
-        format!(
-            "workload {name:?} not found (looked for {})",
-            candidates
-                .iter()
-                .map(|p| p.display().to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
-    })?;
-
+fn parse_workload_file(path: &std::path::Path) -> Result<Vec<Scenario>> {
     let file: WorkloadFile = serde_json::from_str(&std::fs::read_to_string(path)?)
         .with_context(|| format!("parsing workload {}", path.display()))?;
-    if file.scenarios.is_empty() {
-        bail!("workload {} has no scenarios", path.display());
-    }
     Ok(file.scenarios)
+}
+
+/// Load one named workload, or — when no name is given — every bundled
+/// preset (agentic, prose, code) concatenated in that order.
+fn load_workload(name: Option<&str>) -> Result<Vec<Scenario>> {
+    match name {
+        Some(name) => {
+            let path = find_workload_path(name).with_context(|| {
+                format!("workload {name:?} not found next to cwd or executable")
+            })?;
+            let scenarios = parse_workload_file(&path)?;
+            if scenarios.is_empty() {
+                bail!("workload {} has no scenarios", path.display());
+            }
+            Ok(scenarios)
+        }
+        None => {
+            let mut all = Vec::new();
+            for preset in ["agentic", "prose", "code"] {
+                if let Some(path) = find_workload_path(preset) {
+                    all.extend(parse_workload_file(&path)?);
+                }
+            }
+            Ok(all)
+        }
+    }
 }
 
 /// Pick the scenario for run index i, cycling through the workload.
@@ -289,14 +305,22 @@ async fn cmd_test(client: &reqwest::Client, base: &str, args: TestArgs) -> Resul
     };
 
     let workload = load_workload(args.workload.as_deref())?;
+    // No explicit workload: run every scenario once per repeat; otherwise
+    // just `repeat` runs, cycling through the picked workload.
+    let runs = if args.workload.is_none() && !workload.is_empty() {
+        workload.len() * args.repeat.max(1) as usize
+    } else {
+        args.repeat.max(1) as usize
+    };
     let mut results: Vec<StreamResult> = Vec::new();
     let mut cold = pre_status == "unloaded";
 
-    for i in 0..args.repeat.max(1) as usize {
-        if args.repeat > 1 {
-            eprintln!("[run {}/{}] sending prompt...", i + 1, args.repeat);
+    for i in 0..runs {
+        if runs > 1 {
+            eprintln!("[run {}/{}] sending prompt...", i + 1, runs);
         }
-        let (prompt, max_tokens, tools) = match scenario_at(workload.as_ref(), i) {
+        let sc = scenario_at(&workload, i);
+        let (prompt, max_tokens, tools) = match sc {
             Some(sc) => (
                 sc.prompt.as_str(),
                 sc.output_budget.unwrap_or(args.max_tokens),
@@ -306,6 +330,7 @@ async fn cmd_test(client: &reqwest::Client, base: &str, args: TestArgs) -> Resul
         };
         let mut sr = stream_chat(client, base, &args, prompt, max_tokens, tools, i + 1).await?;
         sr.metrics.was_cold = cold && i == 0;
+        sr.metrics.scenario = sc.map(|s| s.id.clone());
         if let Some(err) = sr.error.as_deref() {
             bail!("run {} failed: {}", i + 1, err);
         }
@@ -423,7 +448,12 @@ async fn stream_chat(
                     let delta = &first["delta"];
                     let content = delta["content"].as_str().unwrap_or("");
                     let reasoning = delta["reasoning_content"].as_str().unwrap_or("");
-                    if !content.is_empty() || !reasoning.is_empty() {
+                    let has_tool_calls = delta
+                        .get("tool_calls")
+                        .and_then(|t| t.as_array())
+                        .map(|a| !a.is_empty())
+                        .unwrap_or(false);
+                    if !content.is_empty() || !reasoning.is_empty() || has_tool_calls {
                         chunks += 1;
                         if ttft.is_none() {
                             ttft = Some(t0.elapsed().as_secs_f64());
@@ -441,7 +471,7 @@ async fn stream_chat(
 
     let total_s = t0.elapsed().as_secs_f64();
 
-    if error.is_none() && ttft.is_none() {
+    if error.is_none() && ttft.is_none() && completion_tokens == 0 {
         error = Some("no tokens streamed".into());
     }
 
@@ -452,7 +482,7 @@ async fn stream_chat(
 
     let (tok_per_s, rate_basis) = if completion_tokens > 0 {
         gen_s
-            .filter(|g| *g > 0.0)
+            .filter(|g| *g >= RATE_MIN_S)
             .map(|g| {
                 (
                     Some(completion_tokens as f64 / g),
@@ -462,7 +492,7 @@ async fn stream_chat(
             .unwrap_or((None, None))
     } else if chunks > 0 {
         gen_s
-            .filter(|g| *g > 0.0)
+            .filter(|g| *g >= RATE_MIN_S)
             .map(|g| (Some(chunks as f64 / g), Some("chunk approx".to_string())))
             .unwrap_or((None, None))
     } else {
@@ -480,6 +510,7 @@ async fn stream_chat(
             chunks,
             tok_per_s,
             rate_basis,
+            scenario: None,
             was_cold: false,
         },
         error,
@@ -503,10 +534,18 @@ fn report(base: &str, args: &TestArgs, results: &[StreamResult]) -> Result<()> {
     );
     println!();
 
-    let header = format!(
-        "{:>3}  {:>8}  {:>10}  {:>7}  {:>8}  notes",
-        "run", "TTFT", "gen tok/s", "tokens", "total"
-    );
+    let has_scenarios = results.iter().any(|r| r.scenario.is_some());
+    let header = if has_scenarios {
+        format!(
+            "{:>3}  {:>8}  {:>10}  {:>7}  {:>8}  {:<28} notes",
+            "run", "TTFT", "gen tok/s", "tokens", "total", "scenario"
+        )
+    } else {
+        format!(
+            "{:>3}  {:>8}  {:>10}  {:>7}  {:>8}  notes",
+            "run", "TTFT", "gen tok/s", "tokens", "total"
+        )
+    };
     println!("{header}");
     println!("{}", "-".repeat(header.len()));
 
@@ -523,15 +562,35 @@ fn report(base: &str, args: &TestArgs, results: &[StreamResult]) -> Result<()> {
         } else {
             r.chunks
         };
-        println!(
-            "{:>3}  {:>8}  {:>10}  {:>7}  {:>8}  {}",
-            r.run,
-            fmt(r.ttft_s, "s", 1),
-            fmt(r.tok_per_s, "", 2),
-            tokens,
-            fmt(Some(r.total_s), "s", 1),
-            notes.join("; ")
-        );
+        let scenario = match &r.scenario {
+            Some(id) if has_scenarios => {
+                let short: String = id.chars().take(28).collect();
+                format!("{short:<28}")
+            }
+            _ => String::new(),
+        };
+        if has_scenarios {
+            println!(
+                "{:>3}  {:>8}  {:>10}  {:>7}  {:>8}  {}  {}",
+                r.run,
+                fmt(r.ttft_s, "s", 1),
+                fmt(r.tok_per_s, "", 2),
+                tokens,
+                fmt(Some(r.total_s), "s", 1),
+                scenario,
+                notes.join("; ")
+            );
+        } else {
+            println!(
+                "{:>3}  {:>8}  {:>10}  {:>7}  {:>8}  {}",
+                r.run,
+                fmt(r.ttft_s, "s", 1),
+                fmt(r.tok_per_s, "", 2),
+                tokens,
+                fmt(Some(r.total_s), "s", 1),
+                notes.join("; ")
+            );
+        }
     }
 
     if results.len() > 1 {
