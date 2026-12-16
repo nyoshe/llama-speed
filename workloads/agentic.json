@@ -1,0 +1,509 @@
+{
+  "description": "Agentic tool-calling prompts (subset of Backboard-Inference-Benchmark, qwen3.6-35b-a3b/s-c8.json)",
+  "scenarios": [
+    {
+      "id": "tool:glaive:067742",
+      "kind": "tool",
+      "prompt": "Hey, I need to add an event to my calendar.",
+      "enable_thinking": false,
+      "language": "en",
+      "domain": "function-calling",
+      "task_type": "tool-offered-no-call",
+      "source": {
+        "dataset": "glaiveai/glaive-function-calling-v2",
+        "split": "train",
+        "row_id": "67742",
+        "license": "Apache-2.0"
+      },
+      "grader": {
+        "type": "tool_calls"
+      },
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "add_calendar_event",
+            "description": "Add a new calendar event",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "event": {
+                  "type": "string",
+                  "description": "The details of the event"
+                }
+              },
+              "required": [
+                "event"
+              ]
+            }
+          }
+        }
+      ],
+      "tool_results": [],
+      "expected_calls": [],
+      "dependent_calls": false,
+      "tool_family": "no-tool:add_calendar_event",
+      "approx_input_tokens": 99,
+      "flashmix_slot": "tool",
+      "output_budget": 4096
+    },
+    {
+      "id": "tool:glaive:090685",
+      "kind": "tool",
+      "prompt": "Hi, I need to track my package. The tracking number is 123456789.",
+      "enable_thinking": false,
+      "language": "en",
+      "domain": "function-calling",
+      "task_type": "tool-use",
+      "source": {
+        "dataset": "glaiveai/glaive-function-calling-v2",
+        "split": "train",
+        "row_id": "90685",
+        "license": "Apache-2.0"
+      },
+      "grader": {
+        "type": "tool_calls"
+      },
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "track_package",
+            "description": "Track the status of a package",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "tracking_number": {
+                  "type": "string",
+                  "description": "The tracking number of the package"
+                }
+              },
+              "required": [
+                "tracking_number"
+              ]
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "generate_qr_code",
+            "description": "Generate a QR code for a given text",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string",
+                  "description": "The text to be encoded in the QR code"
+                }
+              },
+              "required": [
+                "text"
+              ]
+            }
+          }
+        }
+      ],
+      "tool_results": [
+        {
+          "name": "track_package",
+          "arguments": {
+            "tracking_number": "123456789"
+          },
+          "result": {
+            "status": "In transit",
+            "location": "Chicago, IL",
+            "expected_delivery": "2022-03-15"
+          }
+        }
+      ],
+      "expected_calls": [
+        [
+          "track_package",
+          {
+            "tracking_number": "123456789"
+          }
+        ]
+      ],
+      "dependent_calls": false,
+      "tool_family": "track_package",
+      "approx_input_tokens": 189,
+      "flashmix_slot": "tool",
+      "output_budget": 4096
+    },
+    {
+      "id": "tool:glaive:060899",
+      "kind": "tool",
+      "prompt": "Hey, can you tell me the schedule for bus route 23?",
+      "enable_thinking": false,
+      "language": "en",
+      "domain": "function-calling",
+      "task_type": "tool-offered-no-call",
+      "source": {
+        "dataset": "glaiveai/glaive-function-calling-v2",
+        "split": "train",
+        "row_id": "60899",
+        "license": "Apache-2.0"
+      },
+      "grader": {
+        "type": "tool_calls"
+      },
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "get_bus_schedule",
+            "description": "Get the schedule for a specific bus route",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "route_number": {
+                  "type": "string",
+                  "description": "The number of the bus route"
+                }
+              },
+              "required": [
+                "route_number"
+              ]
+            }
+          }
+        }
+      ],
+      "tool_results": [],
+      "expected_calls": [],
+      "dependent_calls": false,
+      "tool_family": "no-tool:get_bus_schedule",
+      "approx_input_tokens": 108,
+      "flashmix_slot": "tool",
+      "output_budget": 4096
+    },
+    {
+      "id": "tool:glaive:101546",
+      "kind": "tool",
+      "prompt": "I'm in the mood for Italian food. Can you find a restaurant in New York?",
+      "enable_thinking": false,
+      "language": "en",
+      "domain": "function-calling",
+      "task_type": "tool-use",
+      "source": {
+        "dataset": "glaiveai/glaive-function-calling-v2",
+        "split": "train",
+        "row_id": "101546",
+        "license": "Apache-2.0"
+      },
+      "grader": {
+        "type": "tool_calls"
+      },
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "search_restaurants",
+            "description": "Search for restaurants based on cuisine or location",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "cuisine": {
+                  "type": "string",
+                  "description": "The cuisine type"
+                },
+                "location": {
+                  "type": "string",
+                  "description": "The location of the restaurant"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "tool_results": [
+        {
+          "name": "search_restaurants",
+          "arguments": {
+            "cuisine": "Italian",
+            "location": "New York"
+          },
+          "result": {
+            "restaurants": [
+              {
+                "name": "Carbone",
+                "address": "181 Thompson St, New York, NY 10012",
+                "rating": 4.7
+              },
+              {
+                "name": "L'Artusi",
+                "address": "228 W 10th St, New York, NY 10014",
+                "rating": 4.6
+              }
+            ]
+          }
+        }
+      ],
+      "expected_calls": [
+        [
+          "search_restaurants",
+          {
+            "cuisine": "Italian",
+            "location": "New York"
+          }
+        ]
+      ],
+      "dependent_calls": false,
+      "tool_family": "search_restaurants",
+      "approx_input_tokens": 119,
+      "flashmix_slot": "tool",
+      "output_budget": 4096
+    },
+    {
+      "id": "tool:glaive:098921",
+      "kind": "tool",
+      "prompt": "Hi, I need to get from New York to Los Angeles. Can you find me the best route by car?",
+      "enable_thinking": false,
+      "language": "en",
+      "domain": "function-calling",
+      "task_type": "tool-offered-no-call",
+      "source": {
+        "dataset": "glaiveai/glaive-function-calling-v2",
+        "split": "train",
+        "row_id": "98921",
+        "license": "Apache-2.0"
+      },
+      "grader": {
+        "type": "tool_calls"
+      },
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "find_route",
+            "description": "Find the route between two locations",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "origin": {
+                  "type": "string",
+                  "description": "The origin location"
+                },
+                "destination": {
+                  "type": "string",
+                  "description": "The destination location"
+                },
+                "mode": {
+                  "type": "string",
+                  "description": "The mode of transportation"
+                }
+              },
+              "required": [
+                "origin",
+                "destination",
+                "mode"
+              ]
+            }
+          }
+        }
+      ],
+      "tool_results": [],
+      "expected_calls": [],
+      "dependent_calls": false,
+      "tool_family": "no-tool:find_route",
+      "approx_input_tokens": 149,
+      "flashmix_slot": "tool",
+      "output_budget": 4096
+    },
+    {
+      "id": "tool:glaive:023549",
+      "kind": "tool",
+      "prompt": "Hi, I saw a dress I liked in a store. It was originally priced at $100 but there's a 20% discount. Can you tell me how much it will cost after the discount?",
+      "enable_thinking": false,
+      "language": "en",
+      "domain": "function-calling",
+      "task_type": "tool-use",
+      "source": {
+        "dataset": "glaiveai/glaive-function-calling-v2",
+        "split": "train",
+        "row_id": "23549",
+        "license": "Apache-2.0"
+      },
+      "grader": {
+        "type": "tool_calls"
+      },
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "calculate_discount",
+            "description": "Calculate the discounted price based on original price and discount percentage",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "original_price": {
+                  "type": "number",
+                  "description": "The original price of the product"
+                },
+                "discount_percentage": {
+                  "type": "number",
+                  "description": "The percentage of discount to be applied"
+                }
+              },
+              "required": [
+                "original_price",
+                "discount_percentage"
+              ]
+            }
+          }
+        }
+      ],
+      "tool_results": [
+        {
+          "name": "calculate_discount",
+          "arguments": {
+            "original_price": 100,
+            "discount_percentage": 20
+          },
+          "result": {
+            "discounted_price": 80
+          }
+        }
+      ],
+      "expected_calls": [
+        [
+          "calculate_discount",
+          {
+            "original_price": 100,
+            "discount_percentage": 20
+          }
+        ]
+      ],
+      "dependent_calls": false,
+      "tool_family": "calculate_discount",
+      "approx_input_tokens": 165,
+      "flashmix_slot": "tool",
+      "output_budget": 4096
+    },
+    {
+      "id": "tool:glaive:043287",
+      "kind": "tool",
+      "prompt": "Hi, can you analyze the performance of the stock with symbol AAPL from 1st January 2021 to 31st December 2021?",
+      "enable_thinking": false,
+      "language": "en",
+      "domain": "function-calling",
+      "task_type": "tool-offered-no-call",
+      "source": {
+        "dataset": "glaiveai/glaive-function-calling-v2",
+        "split": "train",
+        "row_id": "43287",
+        "license": "Apache-2.0"
+      },
+      "grader": {
+        "type": "tool_calls"
+      },
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "analyze_stock_performance",
+            "description": "Analyze the performance of a stock",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "symbol": {
+                  "type": "string",
+                  "description": "The stock symbol"
+                },
+                "start_date": {
+                  "type": "string",
+                  "description": "The start date for analysis"
+                },
+                "end_date": {
+                  "type": "string",
+                  "description": "The end date for analysis"
+                }
+              },
+              "required": [
+                "symbol",
+                "start_date",
+                "end_date"
+              ]
+            }
+          }
+        }
+      ],
+      "tool_results": [],
+      "expected_calls": [],
+      "dependent_calls": false,
+      "tool_family": "no-tool:analyze_stock_performance",
+      "approx_input_tokens": 171,
+      "flashmix_slot": "tool",
+      "output_budget": 4096
+    },
+    {
+      "id": "tool:glaive:016338",
+      "kind": "tool",
+      "prompt": "Can you find the contact details for John Doe?",
+      "enable_thinking": false,
+      "language": "en",
+      "domain": "function-calling",
+      "task_type": "tool-use",
+      "source": {
+        "dataset": "glaiveai/glaive-function-calling-v2",
+        "split": "train",
+        "row_id": "16338",
+        "license": "Apache-2.0"
+      },
+      "grader": {
+        "type": "tool_calls"
+      },
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "search_contact",
+            "description": "Search for a contact in the address book",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "The name of the contact"
+                },
+                "email": {
+                  "type": "string",
+                  "description": "The email address of the contact"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "tool_results": [
+        {
+          "name": "search_contact",
+          "arguments": {
+            "name": "John Doe"
+          },
+          "result": {
+            "status": "success",
+            "data": {
+              "name": "John Doe",
+              "email": "johndoe@example.com",
+              "phone": "123-456-7890"
+            }
+          }
+        }
+      ],
+      "expected_calls": [
+        [
+          "search_contact",
+          {
+            "name": "John Doe"
+          }
+        ]
+      ],
+      "dependent_calls": false,
+      "tool_family": "search_contact",
+      "approx_input_tokens": 112,
+      "flashmix_slot": "tool",
+      "output_budget": 4096
+    }
+  ]
+}

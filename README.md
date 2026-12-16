@@ -25,6 +25,32 @@ Defaults to dosei (`http://dosei:18020`); override with `--url` or
 ./llama-speed test "Qwen4-35B-A3B KF4" --json
 ```
 
+
+## Workloads
+
+Realistic prompt presets live in `workloads/`, extracted from the
+[Backboard-Inference-Benchmark](https://github.com/Backboard-io/Backboard-Inference-Benchmark)
+workload sets (CC BY-SA 4.0; sources: Databricks Dolly 15k, OpenAssistant
+oasst2, LongBench, QuALITY, HumanEval, MBPP, Glaive function-calling v2 —
+see `workloads/NOTICE.md`):
+
+| preset    | what it contains                                        |
+|-----------|---------------------------------------------------------|
+| `agentic` | 8 tool-calling scenarios with OpenAI tool schemas      |
+| `prose`   | short chat (Dolly, oasst2) + long-document tasks       |
+| `code`    | HumanEval / MBPP code generation (thinking on)         |
+
+```sh
+# cycle through the 8 agentic scenarios
+./llama-speed test "Qwen4-35B-A3B KF4" --workload agentic --repeat 8
+
+# or point at any workload JSON file
+./llama-speed test "Qwen4-35B-A3B KF4" --workload ./my-set.json --repeat 4
+```
+
+Each run picks the next scenario (round-robin), sends its `output_budget`
+as `max_tokens`, and includes the row's `tools` with `tool_choice: auto`
+when present.
 ## Metrics
 
 | metric        | meaning                                                        |
