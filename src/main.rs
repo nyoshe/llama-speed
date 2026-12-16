@@ -214,7 +214,9 @@ async fn cmd_list(client: &reqwest::Client, base: &str, json: bool) -> Result<()
 /// Load a workload by preset name (resolved against ./workloads and the
 /// directory next to the executable) or by direct file path.
 fn load_workload(name: Option<&str>) -> Result<Vec<Scenario>> {
-    let Some(name) = name else { return Ok(Vec::new()) };
+    let Some(name) = name else {
+        return Ok(Vec::new());
+    };
 
     let mut candidates: Vec<std::path::PathBuf> = vec![
         std::path::PathBuf::from(format!("{name}.json")),
@@ -227,11 +229,16 @@ fn load_workload(name: Option<&str>) -> Result<Vec<Scenario>> {
         }
     }
 
-    let path = candidates
-        .iter()
-        .find(|p| p.is_file())
-        .with_context(|| format!("workload {name:?} not found (looked for {})",
-            candidates.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")))?;
+    let path = candidates.iter().find(|p| p.is_file()).with_context(|| {
+        format!(
+            "workload {name:?} not found (looked for {})",
+            candidates
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })?;
 
     let file: WorkloadFile = serde_json::from_str(&std::fs::read_to_string(path)?)
         .with_context(|| format!("parsing workload {}", path.display()))?;
@@ -243,7 +250,11 @@ fn load_workload(name: Option<&str>) -> Result<Vec<Scenario>> {
 
 /// Pick the scenario for run index i, cycling through the workload.
 fn scenario_at(workload: &[Scenario], i: usize) -> Option<&Scenario> {
-    workload.get(i % workload.len())
+    if workload.is_empty() {
+        None
+    } else {
+        Some(&workload[i % workload.len()])
+    }
 }
 
 async fn cmd_test(client: &reqwest::Client, base: &str, args: TestArgs) -> Result<()> {
@@ -286,7 +297,11 @@ async fn cmd_test(client: &reqwest::Client, base: &str, args: TestArgs) -> Resul
             eprintln!("[run {}/{}] sending prompt...", i + 1, args.repeat);
         }
         let (prompt, max_tokens, tools) = match scenario_at(workload.as_ref(), i) {
-            Some(sc) => (sc.prompt.as_str(), sc.output_budget.unwrap_or(args.max_tokens), sc.tools.as_ref()),
+            Some(sc) => (
+                sc.prompt.as_str(),
+                sc.output_budget.unwrap_or(args.max_tokens),
+                sc.tools.as_ref(),
+            ),
             None => (args.prompt.as_str(), args.max_tokens, None),
         };
         let mut sr = stream_chat(client, base, &args, prompt, max_tokens, tools, i + 1).await?;
