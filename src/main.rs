@@ -1,0 +1,471 @@
+use std::time::{Duration, Instant};
+
+use anyhow::{bail, Context, Result};
+use clap::{Args, Parser, Subcommand};
+use futures::StreamExt;
+use serde::{Deserialize, Serialize};
+
+const DEFAULT_URL: &str = "http://dosei:18020";
+const DEFAULT_PROMPT: &str = "Write a detailed explanation of how large language model inference works, covering prompt processing and token generation.";
+
+#[derive(Parser)]
+#[command(
+    name = "llama-speed-tester",
+    about = "Test token generation speed on a llama-swap server"
+)]
+struct Cli {
+    /// llama-swap base URL
+    #[arg(long, global = true, env = "LLAMA_SWAP_URL", default_value = DEFAULT_URL)]
+    url: String,
+
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// List models and their load status
+    List(ListArgs),
+    /// Run a token speed test against a model
+    Test(TestArgs),
+}
+
+#[derive(Args)]
+struct ListArgs {
+    /// Raw JSON output
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args)]
+struct TestArgs {
+    /// Model id (see `list`)
+    model: String,
+    /// Test prompt
+    #[arg(long, default_value = DEFAULT_PROMPT)]
+    prompt: String,
+    /// Completion length in tokens
+    #[arg(long, default_value_t = 256)]
+    max_tokens: u32,
+    /// Sampling temperature
+    #[arg(long, default_value_t = 0.7)]
+    temperature: f32,
+    /// Number of runs; the first may include cold model load
+    #[arg(long, default_value_t = 1)]
+    repeat: u32,
+    /// Disable thinking/reasoning to measure raw generation speed
+    #[arg(long)]
+    no_think: bool,
+    /// Per-request timeout in seconds (cold loads can take minutes)
+    #[arg(long, default_value_t = 900.0)]
+    timeout: f64,
+    /// JSON output
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ModelsResp {
+    data: Vec<ModelInfo>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ModelInfo {
+    id: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    context_length: Option<u64>,
+    #[serde(default)]
+    status: Option<ModelStatus>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ModelStatus {
+    #[serde(default)]
+    value: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RunMetrics {
+    run: usize,
+    ttft_s: Option<f64>,
+    gen_s: Option<f64>,
+    total_s: f64,
+    completion_tokens: u64,
+    prompt_tokens: u64,
+    chunks: u64,
+    tok_per_s: Option<f64>,
+    rate_basis: Option<String>,
+    was_cold: bool,
+}
+
+#[derive(Serialize)]
+struct ChatRequest<'a> {
+    model: &'a str,
+    messages: Vec<Message<'a>>,
+    max_tokens: u32,
+    temperature: f32,
+    stream: bool,
+    stream_options: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_template_kwargs: Option<serde_json::Value>,
+}
+
+#[derive(Serialize)]
+struct Message<'a> {
+    role: &'a str,
+    content: &'a str,
+}
+
+#[tokio::main]
+async fn main() {
+    if let Err(e) = run().await {
+        eprintln!("error: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+async fn run() -> Result<()> {
+    let cli = Cli::parse();
+    let base = cli.url.trim_end_matches('/');
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs_f64(cli_cmd_timeout(&cli.cmd)))
+        .build()
+        .context("building HTTP client")?;
+
+    match cli.cmd {
+        Cmd::List(args) => cmd_list(&client, base, args.json).await,
+        Cmd::Test(args) => cmd_test(&client, base, args).await,
+    }
+}
+
+fn cli_cmd_timeout(cmd: &Cmd) -> f64 {
+    match cmd {
+        Cmd::Test(t) => t.timeout,
+        Cmd::List(_) => 15.0,
+    }
+}
+
+async fn cmd_list(client: &reqwest::Client, base: &str, json: bool) -> Result<()> {
+    let models: ModelsResp = client
+        .get(format!("{base}/v1/models"))
+        .send()
+        .await
+        .with_context(|| format!("cannot reach {base}"))?
+        .error_for_status()?
+        .json()
+        .await?;
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&models)?);
+        return Ok(());
+    }
+
+    if models.data.is_empty() {
+        println!("no models reported");
+        return Ok(());
+    }
+    let width = models.data.iter().map(|m| m.id.len()).max().unwrap_or(0);
+    for m in &models.data {
+        let status = m
+            .status
+            .as_ref()
+            .and_then(|s| s.value.as_deref())
+            .unwrap_or("?");
+        println!(
+            "{:<width$}  {:<9}  ctx {}  {}",
+            m.id,
+            status,
+            m.context_length
+                .map_or_else(|| "?".to_string(), |c| c.to_string()),
+            m.name.as_deref().unwrap_or(""),
+            width = width
+        );
+    }
+    Ok(())
+}
+
+async fn cmd_test(client: &reqwest::Client, base: &str, args: TestArgs) -> Result<()> {
+    // Pre-check model exists and note cold/warm state
+    let models: ModelsResp = client
+        .get(format!("{base}/v1/models"))
+        .send()
+        .await
+        .with_context(|| format!("cannot reach {base}"))?
+        .error_for_status()?
+        .json()
+        .await?;
+
+    let mut pre_status: Option<String> = None;
+    for m in &models.data {
+        if m.id == args.model {
+            pre_status = m
+                .status
+                .as_ref()
+                .and_then(|s| s.value.clone())
+                .or_else(|| Some("unknown".into()));
+            break;
+        }
+    }
+    let Some(pre_status) = pre_status else {
+        let available: Vec<&str> = models.data.iter().map(|m| m.id.as_str()).collect();
+        bail!(
+            "model {:?} not found on server\navailable: {}",
+            args.model,
+            available.join(", ")
+        );
+    };
+
+    let mut results: Vec<StreamResult> = Vec::new();
+    let mut cold = pre_status == "unloaded";
+
+    for i in 0..args.repeat.max(1) as usize {
+        if args.repeat > 1 {
+            eprintln!("[run {}/{}] sending prompt...", i + 1, args.repeat);
+        }
+        let mut sr = stream_chat(client, base, &args, i + 1).await?;
+        sr.metrics.was_cold = cold && i == 0;
+        if let Some(err) = sr.error.as_deref() {
+            bail!("run {} failed: {}", i + 1, err);
+        }
+        results.push(sr);
+        cold = false; // warm from here on
+    }
+
+    if args.json {
+        let out = if results.len() == 1 {
+            serde_json::to_value(&results[0].metrics)?
+        } else {
+            serde_json::to_value(results.iter().map(|r| &r.metrics).collect::<Vec<_>>())?
+        };
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        return Ok(());
+    }
+
+    report(base, &args, &results)
+}
+
+/// Stream metrics with an extra error slot that is not serialized.
+struct StreamResult {
+    metrics: RunMetrics,
+    error: Option<String>,
+}
+
+impl std::ops::Deref for StreamResult {
+    type Target = RunMetrics;
+    fn deref(&self) -> &RunMetrics {
+        &self.metrics
+    }
+}
+
+async fn stream_chat(
+    client: &reqwest::Client,
+    base: &str,
+    args: &TestArgs,
+    run: usize,
+) -> Result<StreamResult> {
+    let payload = ChatRequest {
+        model: &args.model,
+        messages: vec![Message {
+            role: "user",
+            content: &args.prompt,
+        }],
+        max_tokens: args.max_tokens,
+        temperature: args.temperature,
+        stream: true,
+        stream_options: serde_json::json!({"include_usage": true}),
+        chat_template_kwargs: if args.no_think {
+            Some(serde_json::json!({"thinking": {"enabled": false}}))
+        } else {
+            None
+        },
+    };
+
+    let mut ttft: Option<f64> = None;
+    let mut completion_tokens: u64 = 0;
+    let mut prompt_tokens: u64 = 0;
+    let mut chunks: u64 = 0;
+
+    let t0 = Instant::now();
+    let resp = client
+        .post(format!("{base}/v1/chat/completions"))
+        .json(&payload)
+        .send()
+        .await
+        .context("chat completion request failed")?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        bail!(
+            "HTTP {}: {}",
+            status.as_u16(),
+            body.chars().take(300).collect::<String>()
+        );
+    }
+
+    let mut stream = resp.bytes_stream();
+    let mut buf = String::new();
+    let mut error: Option<String> = None;
+
+    while let Some(chunk) = stream.next().await {
+        let bytes = match chunk {
+            Ok(b) => b,
+            Err(e) => {
+                error = Some(e.to_string());
+                break;
+            }
+        };
+        buf.push_str(&String::from_utf8_lossy(&bytes));
+
+        // Process complete SSE lines; keep the incomplete tail in buf.
+        while let Some(pos) = buf.find('\n') {
+            let line = buf[..pos].trim().to_string();
+            buf.drain(..=pos);
+            let Some(data) = line.strip_prefix("data:") else {
+                continue;
+            };
+            let data = data.trim();
+            if data == "[DONE]" {
+                break;
+            }
+            let Ok(chunk_json) = serde_json::from_str::<serde_json::Value>(data) else {
+                continue;
+            };
+
+            if let Some(choices) = chunk_json.get("choices").and_then(|c| c.as_array()) {
+                if let Some(first) = choices.first() {
+                    let delta = &first["delta"];
+                    let content = delta["content"].as_str().unwrap_or("");
+                    let reasoning = delta["reasoning_content"].as_str().unwrap_or("");
+                    if !content.is_empty() || !reasoning.is_empty() {
+                        chunks += 1;
+                        if ttft.is_none() {
+                            ttft = Some(t0.elapsed().as_secs_f64());
+                        }
+                    }
+                }
+            }
+
+            if let Some(usage) = chunk_json.get("usage") {
+                completion_tokens = usage["completion_tokens"].as_u64().unwrap_or(0);
+                prompt_tokens = usage["prompt_tokens"].as_u64().unwrap_or(0);
+            }
+        }
+    }
+
+    let total_s = t0.elapsed().as_secs_f64();
+
+    if error.is_none() && ttft.is_none() {
+        error = Some("no tokens streamed".into());
+    }
+
+    let gen_s = match ttft {
+        Some(t) if total_s > t => Some(total_s - t),
+        _ => None,
+    };
+
+    let (tok_per_s, rate_basis) = if completion_tokens > 0 {
+        gen_s
+            .filter(|g| *g > 0.0)
+            .map(|g| {
+                (
+                    Some(completion_tokens as f64 / g),
+                    Some("usage tokens".to_string()),
+                )
+            })
+            .unwrap_or((None, None))
+    } else if chunks > 0 {
+        gen_s
+            .filter(|g| *g > 0.0)
+            .map(|g| (Some(chunks as f64 / g), Some("chunk approx".to_string())))
+            .unwrap_or((None, None))
+    } else {
+        (None, None)
+    };
+
+    Ok(StreamResult {
+        metrics: RunMetrics {
+            run,
+            ttft_s: ttft,
+            gen_s,
+            total_s,
+            completion_tokens,
+            prompt_tokens,
+            chunks,
+            tok_per_s,
+            rate_basis,
+            was_cold: false,
+        },
+        error,
+    })
+}
+
+fn fmt(v: Option<f64>, suffix: &str, nd: usize) -> String {
+    match v {
+        Some(v) => format!("{v:.nd$}{suffix}"),
+        None => "-".to_string(),
+    }
+}
+
+fn report(base: &str, args: &TestArgs, results: &[StreamResult]) -> Result<()> {
+    println!();
+    println!("server:  {base}");
+    println!("model:   {}", args.model);
+    println!(
+        "prompt:  {} max tokens, temp {}",
+        args.max_tokens, args.temperature
+    );
+    println!();
+
+    let header = format!(
+        "{:>3}  {:>8}  {:>10}  {:>7}  {:>8}  notes",
+        "run", "TTFT", "gen tok/s", "tokens", "total"
+    );
+    println!("{header}");
+    println!("{}", "-".repeat(header.len()));
+
+    for r in results {
+        let mut notes = Vec::new();
+        if r.was_cold {
+            notes.push("TTFT includes model load (cold start)");
+        }
+        if r.rate_basis.as_deref() == Some("chunk approx") {
+            notes.push("rate approximated from chunks (no usage stats)");
+        }
+        let tokens = if r.completion_tokens > 0 {
+            r.completion_tokens
+        } else {
+            r.chunks
+        };
+        println!(
+            "{:>3}  {:>8}  {:>10}  {:>7}  {:>8}  {}",
+            r.run,
+            fmt(r.ttft_s, "s", 1),
+            fmt(r.tok_per_s, "", 2),
+            tokens,
+            fmt(Some(r.total_s), "s", 1),
+            notes.join("; ")
+        );
+    }
+
+    if results.len() > 1 {
+        let rates: Vec<f64> = results.iter().filter_map(|r| r.tok_per_s).collect();
+        let ttfts: Vec<f64> = results.iter().filter_map(|r| r.ttft_s).collect();
+        if !rates.is_empty() {
+            println!(
+                "\naverage gen speed: {:.2} tok/s over {} runs",
+                rates.iter().sum::<f64>() / rates.len() as f64,
+                rates.len()
+            );
+        }
+        if !ttfts.is_empty() {
+            println!(
+                "average TTFT:      {:.2} s",
+                ttfts.iter().sum::<f64>() / ttfts.len() as f64
+            );
+        }
+    }
+    println!();
+    Ok(())
+}
