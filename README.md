@@ -66,6 +66,23 @@ from each (`--runs N` gives N per preset). The scenario id is shown per run.
 | gen tok/s     | completion tokens / generation time (from SSE usage stats, or chunk count as fallback) |
 | total         | full request duration                                          |
 
+
+The report aggregates runs into per-workload averages plus an overall
+average:
+
+```
+workload    runs    avg tok/s   avg TTFT avg tokens
+---------------------------------------------------
+agentic        3       317.50      0.08s        75
+prose          3       274.06      0.05s       871
+code           3       407.83      0.08s      2878
+---------------------------------------------------
+ALL            9       333.13      0.07s       871
+```
+
+A `tok/s` of `-` means the generation window was too short (<50 ms, e.g.
+tiny tool-call replies) to measure meaningfully; such runs still count
+for TTFT and token totals.
 The tool checks `/v1/models` before testing, so it knows whether the model
 was unloaded and flags the cold start in the report.
 

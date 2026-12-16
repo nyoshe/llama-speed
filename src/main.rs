@@ -104,6 +104,7 @@ struct RunMetrics {
     chunks: u64,
     tok_per_s: Option<f64>,
     rate_basis: Option<String>,
+    workload: Option<String>,
     scenario: Option<String>,
     #[serde(default)]
     was_cold: bool,
@@ -348,13 +349,7 @@ async fn cmd_test(client: &reqwest::Client, base: &str, args: TestArgs) -> Resul
             run_no += 1;
             let sc = &group.scenarios[rng.index(group.scenarios.len())];
             if total > 1 {
-                eprintln!(
-                    "[run {}/{}] {} -> {}",
-                    run_no,
-                    total,
-                    group.name,
-                    sc.id
-                );
+                eprintln!("[run {}/{}] {} -> {}", run_no, total, group.name, sc.id);
             }
             let mut sr = stream_chat(
                 client,
@@ -367,6 +362,7 @@ async fn cmd_test(client: &reqwest::Client, base: &str, args: TestArgs) -> Resul
             )
             .await?;
             sr.metrics.was_cold = cold && run_no == 1;
+            sr.metrics.workload = Some(group.name.clone());
             sr.metrics.scenario = Some(sc.id.clone());
             if let Some(err) = sr.error.as_deref() {
                 bail!("run {} failed: {}", run_no, err);
@@ -548,6 +544,7 @@ async fn stream_chat(
             chunks,
             tok_per_s,
             rate_basis,
+            workload: None,
             scenario: None,
             was_cold: false,
         },
@@ -572,82 +569,108 @@ fn report(base: &str, args: &TestArgs, results: &[StreamResult]) -> Result<()> {
     );
     println!();
 
-    let has_scenarios = results.iter().any(|r| r.scenario.is_some());
-    let header = if has_scenarios {
-        format!(
-            "{:>3}  {:>8}  {:>10}  {:>7}  {:>8}  {:<28} notes",
-            "run", "TTFT", "gen tok/s", "tokens", "total", "scenario"
-        )
-    } else {
-        format!(
-            "{:>3}  {:>8}  {:>10}  {:>7}  {:>8}  notes",
-            "run", "TTFT", "gen tok/s", "tokens", "total"
-        )
-    };
+    // Per-workload averages, in first-seen order.
+    let mut order: Vec<&str> = Vec::new();
+    for r in results {
+        let name = r.workload.as_deref().unwrap_or("default");
+        if !order.contains(&name) {
+            order.push(name);
+        }
+    }
+
+    let header = format!(
+        "{:<10} {:>5} {:>12} {:>10} {:>9}",
+        "workload", "runs", "avg tok/s", "avg TTFT", "avg tokens"
+    );
     println!("{header}");
     println!("{}", "-".repeat(header.len()));
 
-    for r in results {
-        let mut notes = Vec::new();
-        if r.was_cold {
-            notes.push("TTFT includes model load (cold start)");
-        }
-        if r.rate_basis.as_deref() == Some("chunk approx") {
-            notes.push("rate approximated from chunks (no usage stats)");
-        }
-        let tokens = if r.completion_tokens > 0 {
-            r.completion_tokens
-        } else {
-            r.chunks
-        };
-        let scenario = match &r.scenario {
-            Some(id) if has_scenarios => {
-                let short: String = id.chars().take(28).collect();
-                format!("{short:<28}")
-            }
-            _ => String::new(),
-        };
-        if has_scenarios {
-            println!(
-                "{:>3}  {:>8}  {:>10}  {:>7}  {:>8}  {}  {}",
-                r.run,
-                fmt(r.ttft_s, "s", 1),
-                fmt(r.tok_per_s, "", 2),
-                tokens,
-                fmt(Some(r.total_s), "s", 1),
-                scenario,
-                notes.join("; ")
-            );
-        } else {
-            println!(
-                "{:>3}  {:>8}  {:>10}  {:>7}  {:>8}  {}",
-                r.run,
-                fmt(r.ttft_s, "s", 1),
-                fmt(r.tok_per_s, "", 2),
-                tokens,
-                fmt(Some(r.total_s), "s", 1),
-                notes.join("; ")
-            );
-        }
+    let mut all_rates: Vec<f64> = Vec::new();
+    let mut all_ttfts: Vec<f64> = Vec::new();
+    let mut all_tokens: Vec<u64> = Vec::new();
+
+    for name in &order {
+        let rows: Vec<&StreamResult> = results
+            .iter()
+            .filter(|r| r.workload.as_deref().unwrap_or("default") == *name)
+            .collect();
+        let (rate, ttft, tokens) = aggregate(&rows, &mut all_rates, &mut all_ttfts, &mut all_tokens);
+        println!(
+            "{name:<10} {:>5} {:>12} {:>10} {:>9}",
+            rows.len(),
+            match rate {
+                Some(v) => format!("{v:.2}"),
+                None => "-".to_string(),
+            },
+            fmt(ttft, "s", 2),
+            tokens.map_or_else(|| "-".to_string(), |t| t.to_string())
+        );
     }
 
-    if results.len() > 1 {
-        let rates: Vec<f64> = results.iter().filter_map(|r| r.tok_per_s).collect();
-        let ttfts: Vec<f64> = results.iter().filter_map(|r| r.ttft_s).collect();
-        if !rates.is_empty() {
-            println!(
-                "\naverage gen speed: {:.2} tok/s over {} runs",
-                rates.iter().sum::<f64>() / rates.len() as f64,
-                rates.len()
-            );
+    println!("{}", "-".repeat(header.len()));
+    let overall = mean(&all_rates);
+    println!(
+        "{:<10} {:>5} {:>12} {:>10} {:>9}",
+        "ALL",
+        results.len(),
+        match overall {
+            Some(v) => format!("{v:.2}"),
+            None => "-".to_string(),
+        },
+        fmt(mean(&all_ttfts), "s", 2),
+        if all_tokens.is_empty() {
+            "-".to_string()
+        } else {
+            (all_tokens.iter().sum::<u64>() / all_tokens.len() as u64).to_string()
         }
-        if !ttfts.is_empty() {
-            println!(
-                "average TTFT:      {:.2} s",
-                ttfts.iter().sum::<f64>() / ttfts.len() as f64
-            );
-        }
+    );
+
+    let cold = results.iter().any(|r| r.was_cold);
+    if cold {
+        println!("\nnote: first run included model load (cold start)");
     }
     println!();
     Ok(())
+}
+
+fn mean(vals: &[f64]) -> Option<f64> {
+    if vals.is_empty() {
+        None
+    } else {
+        Some(vals.iter().sum::<f64>() / vals.len() as f64)
+    }
+}
+
+/// Average one group's rates/TTFT/tokens and fold them into the overall
+/// accumulators.
+fn aggregate(
+    rows: &[&StreamResult],
+    all_rates: &mut Vec<f64>,
+    all_ttfts: &mut Vec<f64>,
+    all_tokens: &mut Vec<u64>,
+) -> (Option<f64>, Option<f64>, Option<u64>) {
+    let rates: Vec<f64> = rows.iter().filter_map(|r| r.tok_per_s).collect();
+    let ttfts: Vec<f64> = rows.iter().filter_map(|r| r.ttft_s).collect();
+    let tokens: Vec<u64> = rows
+        .iter()
+        .map(|r| {
+            if r.completion_tokens > 0 {
+                r.completion_tokens
+            } else {
+                r.chunks
+            }
+        })
+        .collect();
+    all_rates.extend(rates.iter().copied());
+    all_ttfts.extend(ttfts.iter().copied());
+    all_tokens.extend(tokens.iter().copied());
+    (
+        mean(&rates),
+        mean(&ttfts),
+        if tokens.is_empty() {
+            None
+        } else {
+            Some(tokens.iter().sum::<u64>() / tokens.len() as u64)
+        },
+    )
 }
