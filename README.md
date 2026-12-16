@@ -51,6 +51,10 @@ see `workloads/NOTICE.md`):
 Each run picks the next scenario (round-robin), sends its `output_budget`
 as `max_tokens`, and includes the row's `tools` with `tool_choice: auto`
 when present.
+
+With **no** `--workload`, every bundled preset runs: all scenarios
+(8 agentic + 16 prose + 4 code = 28 runs), and `--repeat N` repeats the
+whole set N times. The scenario id is shown per run.
 ## Metrics
 
 | metric        | meaning                                                        |
