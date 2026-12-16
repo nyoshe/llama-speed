@@ -16,7 +16,7 @@ Defaults to dosei (`http://dosei:18020`); override with `--url` or
 ./llama-speed test "Qwen4-35B-A3B KF4"
 
 # 3 runs, report average speed
-./llama-speed test "Qwen4-35B-A3B KF4" --repeat 3
+./llama-speed test "Qwen4-35B-A3B KF4" --runs 3
 
 # skip reasoning tokens for raw generation speed (reasoning models)
 ./llama-speed test Edge0-145B --no-think
@@ -41,20 +41,23 @@ see `workloads/NOTICE.md`):
 | `code`    | HumanEval / MBPP code generation (thinking on)         |
 
 ```sh
-# cycle through the 8 agentic scenarios
-./llama-speed test "Qwen4-35B-A3B KF4" --workload agentic --repeat 8
+# default: one random scenario from each bundled workload
+./llama-speed test "Qwen4-35B-A3B KF4"
 
-# or point at any workload JSON file
-./llama-speed test "Qwen4-35B-A3B KF4" --workload ./my-set.json --repeat 4
+# 3 random scenarios per workload (agentic + prose + code = 9 runs)
+./llama-speed test "Qwen4-35B-A3B KF4" --runs 3
+
+# single workload, or any workload JSON file
+./llama-speed test "Qwen4-35B-A3B KF4" --workload agentic --runs 5
+./llama-speed test "Qwen4-35B-A3B KF4" --workload ./my-set.json
 ```
 
-Each run picks the next scenario (round-robin), sends its `output_budget`
-as `max_tokens`, and includes the row's `tools` with `tool_choice: auto`
-when present.
+Each run picks a random scenario from its workload, sends its
+`output_budget` as `max_tokens`, and includes the row's `tools` with
+`tool_choice: auto` when present.
 
-With **no** `--workload`, every bundled preset runs: all scenarios
-(8 agentic + 16 prose + 4 code = 28 runs), and `--repeat N` repeats the
-whole set N times. The scenario id is shown per run.
+With **no** `--workload`, every bundled preset runs: one random scenario
+from each (`--runs N` gives N per preset). The scenario id is shown per run.
 ## Metrics
 
 | metric        | meaning                                                        |
@@ -72,7 +75,7 @@ was unloaded and flags the cold start in the report.
 - `--prompt <TEXT>` — custom test prompt
 - `--max-tokens <N>` — completion length (default 256)
 - `--temperature <F>` — sampling temperature (default 0.7)
-- `--repeat <N>` — number of runs; averages are printed
+- `--runs <N>` — runs per workload; each picks a random scenario
 - `--no-think` — disable thinking via `chat_template_kwargs` for reasoning models
 - `--timeout <S>` — per-request timeout in seconds (default 900)
 - `--json` — JSON output

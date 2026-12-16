@@ -53,9 +53,9 @@ struct TestArgs {
     /// Sampling temperature
     #[arg(long, default_value_t = 0.7)]
     temperature: f32,
-    /// Number of runs; the first may include cold model load
+    /// Runs per workload; each run picks a random scenario from it
     #[arg(long, default_value_t = 1)]
-    repeat: u32,
+    runs: u32,
     /// Disable thinking/reasoning to measure raw generation speed
     #[arg(long)]
     no_think: bool,
@@ -238,9 +238,15 @@ fn parse_workload_file(path: &std::path::Path) -> Result<Vec<Scenario>> {
     Ok(file.scenarios)
 }
 
+/// A named workload and its scenarios.
+struct WorkloadGroup {
+    name: String,
+    scenarios: Vec<Scenario>,
+}
+
 /// Load one named workload, or — when no name is given — every bundled
-/// preset (agentic, prose, code) concatenated in that order.
-fn load_workload(name: Option<&str>) -> Result<Vec<Scenario>> {
+/// preset (agentic, prose, code) as separate groups.
+fn load_workloads(name: Option<&str>) -> Result<Vec<WorkloadGroup>> {
     match name {
         Some(name) => {
             let path = find_workload_path(name).with_context(|| {
@@ -250,26 +256,48 @@ fn load_workload(name: Option<&str>) -> Result<Vec<Scenario>> {
             if scenarios.is_empty() {
                 bail!("workload {} has no scenarios", path.display());
             }
-            Ok(scenarios)
+            Ok(vec![WorkloadGroup {
+                name: name.to_string(),
+                scenarios,
+            }])
         }
         None => {
-            let mut all = Vec::new();
+            let mut groups = Vec::new();
             for preset in ["agentic", "prose", "code"] {
                 if let Some(path) = find_workload_path(preset) {
-                    all.extend(parse_workload_file(&path)?);
+                    let scenarios = parse_workload_file(&path)?;
+                    if !scenarios.is_empty() {
+                        groups.push(WorkloadGroup {
+                            name: preset.to_string(),
+                            scenarios,
+                        });
+                    }
                 }
             }
-            Ok(all)
+            Ok(groups)
         }
     }
 }
 
-/// Pick the scenario for run index i, cycling through the workload.
-fn scenario_at(workload: &[Scenario], i: usize) -> Option<&Scenario> {
-    if workload.is_empty() {
-        None
-    } else {
-        Some(&workload[i % workload.len()])
+/// Small xorshift RNG for scenario selection (seeded from the clock).
+struct Rng(u64);
+
+impl Rng {
+    fn new() -> Self {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(1);
+        Rng(seed | 1)
+    }
+
+    fn index(&mut self, len: usize) -> usize {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        (x % len as u64) as usize
     }
 }
 
@@ -304,38 +332,48 @@ async fn cmd_test(client: &reqwest::Client, base: &str, args: TestArgs) -> Resul
         );
     };
 
-    let workload = load_workload(args.workload.as_deref())?;
-    // No explicit workload: run every scenario once per repeat; otherwise
-    // just `repeat` runs, cycling through the picked workload.
-    let runs = if args.workload.is_none() && !workload.is_empty() {
-        workload.len() * args.repeat.max(1) as usize
-    } else {
-        args.repeat.max(1) as usize
-    };
+    let groups = load_workloads(args.workload.as_deref())?;
+    if groups.is_empty() {
+        bail!("no workloads found");
+    }
+    let runs_per = args.runs.max(1) as usize;
+    let total = groups.len() * runs_per;
+    let mut rng = Rng::new();
     let mut results: Vec<StreamResult> = Vec::new();
     let mut cold = pre_status == "unloaded";
+    let mut run_no = 0;
 
-    for i in 0..runs {
-        if runs > 1 {
-            eprintln!("[run {}/{}] sending prompt...", i + 1, runs);
-        }
-        let sc = scenario_at(&workload, i);
-        let (prompt, max_tokens, tools) = match sc {
-            Some(sc) => (
-                sc.prompt.as_str(),
+    for group in &groups {
+        for _ in 0..runs_per {
+            run_no += 1;
+            let sc = &group.scenarios[rng.index(group.scenarios.len())];
+            if total > 1 {
+                eprintln!(
+                    "[run {}/{}] {} -> {}",
+                    run_no,
+                    total,
+                    group.name,
+                    sc.id
+                );
+            }
+            let mut sr = stream_chat(
+                client,
+                base,
+                &args,
+                &sc.prompt,
                 sc.output_budget.unwrap_or(args.max_tokens),
                 sc.tools.as_ref(),
-            ),
-            None => (args.prompt.as_str(), args.max_tokens, None),
-        };
-        let mut sr = stream_chat(client, base, &args, prompt, max_tokens, tools, i + 1).await?;
-        sr.metrics.was_cold = cold && i == 0;
-        sr.metrics.scenario = sc.map(|s| s.id.clone());
-        if let Some(err) = sr.error.as_deref() {
-            bail!("run {} failed: {}", i + 1, err);
+                run_no,
+            )
+            .await?;
+            sr.metrics.was_cold = cold && run_no == 1;
+            sr.metrics.scenario = Some(sc.id.clone());
+            if let Some(err) = sr.error.as_deref() {
+                bail!("run {} failed: {}", run_no, err);
+            }
+            results.push(sr);
+            cold = false; // warm from here on
         }
-        results.push(sr);
-        cold = false; // warm from here on
     }
 
     if args.json {
