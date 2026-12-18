@@ -97,11 +97,11 @@ to avoid false KV prefix cache hits; lengths exceeding the model's reported
 ----------------------------------------------------
  ALL        |       355.93 |      0.07s |       2026
 
- prompt len | prompt tok | prefill tok/s |    gen tok/s |   avg TTFT | avg tokens
----------------------------------------------------------------------------------
- 16k        |      16042 |       4215.30 |       182.40 |      3.81s |        256
- 64k        |      64120 |       3104.85 |       112.15 |     20.65s |        256
- 128k       |     128210 |       2280.10 |        74.80 |     56.23s |        256
+ prompt len | prefill tok/s |    gen tok/s |   avg TTFT | avg tokens
+--------------------------------------------------------------------
+ 16k        |       4215.30 |       182.40 |      3.81s |        256
+ 64k        |       3104.85 |       112.15 |     20.65s |        256
+ 128k       |       2280.10 |        74.80 |     56.23s |        256
 ```
 
 With `--concurrency > 1`, each workload and prompt length runs up to `N`

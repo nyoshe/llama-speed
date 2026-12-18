@@ -539,7 +539,6 @@ struct PromptLengthSummary {
     target_tokens: u32,
     runs: usize,
     wall_s: f64,
-    avg_prompt_tokens: Option<u64>,
     avg_prefill_tok_per_s: Option<f64>,
     total_tokens: u64,
     total_tok_per_s: Option<f64>,
@@ -1172,24 +1171,16 @@ fn report(
         println!();
         if concurrency > 1 {
             let header = format!(
-                " {:<10} | {:>10} | {:>13} | {:>12} | {:>12} | {:>10} | {:>8}",
-                "prompt len",
-                "prompt tok",
-                "prefill tok/s",
-                "total tok/s",
-                "gen tok/s",
-                "avg TTFT",
-                "wall"
+                " {:<10} | {:>13} | {:>12} | {:>12} | {:>10} | {:>8}",
+                "prompt len", "prefill tok/s", "total tok/s", "gen tok/s", "avg TTFT", "wall"
             );
             println!("{header}");
             println!("{}", "-".repeat(header.len()));
 
             for p in prompt_summaries {
                 println!(
-                    " {:<10} | {:>10} | {:>13} | {:>12} | {:>12} | {:>10} | {:>8}",
+                    " {:<10} | {:>13} | {:>12} | {:>12} | {:>10} | {:>8}",
                     p.label,
-                    p.avg_prompt_tokens
-                        .map_or_else(|| "-".to_string(), |t| t.to_string()),
                     fmt(p.avg_prefill_tok_per_s, "", 2),
                     fmt(p.total_tok_per_s, "", 2),
                     fmt(p.avg_tok_per_s, "", 2),
@@ -1203,18 +1194,16 @@ fn report(
             }
         } else {
             let header = format!(
-                " {:<10} | {:>10} | {:>13} | {:>12} | {:>10} | {:>10}",
-                "prompt len", "prompt tok", "prefill tok/s", "gen tok/s", "avg TTFT", "avg tokens"
+                " {:<10} | {:>13} | {:>12} | {:>10} | {:>10}",
+                "prompt len", "prefill tok/s", "gen tok/s", "avg TTFT", "avg tokens"
             );
             println!("{header}");
             println!("{}", "-".repeat(header.len()));
 
             for p in prompt_summaries {
                 println!(
-                    " {:<10} | {:>10} | {:>13} | {:>12} | {:>10} | {:>10}",
+                    " {:<10} | {:>13} | {:>12} | {:>10} | {:>10}",
                     p.label,
-                    p.avg_prompt_tokens
-                        .map_or_else(|| "-".to_string(), |t| t.to_string()),
                     fmt(p.avg_prefill_tok_per_s, "", 2),
                     fmt(p.avg_tok_per_s, "", 2),
                     fmt(p.avg_ttft_s, "s", 2),
@@ -1338,12 +1327,6 @@ fn summarize_prompt_lengths(groups: &[PromptLengthGroupResult]) -> Vec<PromptLen
                 g.results.iter().filter_map(|r| r.prefill_tok_per_s).collect();
             let ttfts: Vec<f64> = g.results.iter().filter_map(|r| r.ttft_s).collect();
             let tokens: Vec<u64> = g.results.iter().map(result_tokens).collect();
-            let prompt_toks: Vec<u64> = g
-                .results
-                .iter()
-                .map(|r| r.prompt_tokens)
-                .filter(|&t| t > 0)
-                .collect();
 
             let total_tokens: u64 = tokens.iter().sum();
             let total_tok_per_s = if total_tokens > 0 && g.wall_s >= RATE_MIN_S {
@@ -1356,18 +1339,12 @@ fn summarize_prompt_lengths(groups: &[PromptLengthGroupResult]) -> Vec<PromptLen
             } else {
                 Some(total_tokens / tokens.len() as u64)
             };
-            let avg_prompt_tokens = if prompt_toks.is_empty() {
-                None
-            } else {
-                Some(prompt_toks.iter().sum::<u64>() / prompt_toks.len() as u64)
-            };
 
             PromptLengthSummary {
                 label: g.label.clone(),
                 target_tokens: g.target_tokens,
                 runs: g.results.len(),
                 wall_s: g.wall_s,
-                avg_prompt_tokens,
                 avg_prefill_tok_per_s: mean(&prefill_rates),
                 total_tokens,
                 total_tok_per_s,
@@ -1554,11 +1531,10 @@ mod tests {
 
         let summaries = summarize_prompt_lengths(&groups);
         assert_eq!(summaries.len(), 2);
-        assert_eq!(summaries[0].avg_prompt_tokens, Some(16_050));
         assert!((summaries[0].avg_prefill_tok_per_s.unwrap() - 4100.0).abs() < 1e-9);
         assert!((summaries[0].total_tok_per_s.unwrap() - 128.0).abs() < 1e-9);
         assert!((summaries[0].avg_tok_per_s.unwrap() - 170.0).abs() < 1e-9);
-        assert!(summaries[1].avg_prompt_tokens.is_none());
+        assert!(summaries[1].avg_prefill_tok_per_s.is_none());
         assert!(summaries[1].note.is_some());
     }
 }
