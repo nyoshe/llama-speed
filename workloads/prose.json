@@ -1,318 +1,124 @@
 {
-  "description": "Prose prompts: short chat (Dolly, Oasst2) + long-document summarization (LongBench, QuALITY), subset of Backboard-Inference-Benchmark",
+  "description": "Long-form prose prompts designed to generate 800-1500+ output tokens across essays, technical explainers, analyses, and narrative fiction",
   "scenarios": [
     {
-      "id": "short:oasst2:bc94fd22-c399-4ae7-9318-2f3add379b7b",
-      "kind": "short",
-      "prompt": "Devo lavare i miei indumenti, come faccio a sapere la temperatura migliore con cui lavarli?",
-      "enable_thinking": false,
-      "language": "it",
-      "domain": "open-assistant",
-      "task_type": "open-ended",
-      "source": {
-        "dataset": "OpenAssistant/oasst2",
-        "split": "all",
-        "row_id": "bc94fd22-c399-4ae7-9318-2f3add379b7b",
-        "license": "Apache-2.0"
-      },
-      "grader": null,
-      "approx_input_tokens": 41,
-      "flashmix_slot": "chat",
-      "output_budget": 4096
-    },
-    {
-      "id": "short:dolly:04176",
-      "kind": "short",
-      "prompt": "Which President of the US was less of a hawk than people supposed?",
-      "enable_thinking": false,
+      "id": "prose:long:printing-press",
+      "kind": "long_prose",
+      "prompt": "Write a comprehensive, multi-section essay (at least 900 words) examining how the invention of movable-type printing in fifteenth-century Europe transformed literacy, scientific collaboration, religious reform, and commercial publishing over the following two centuries. Include concrete historical examples, discuss the economics of early print shops versus scriptoria, and explain why standardization of diagrams and tables mattered just as much as text.",
       "language": "en",
-      "domain": "general",
-      "task_type": "qa",
+      "domain": "history",
+      "task_type": "essay",
       "source": {
-        "dataset": "databricks/databricks-dolly-15k",
-        "split": "train",
-        "row_id": "4176",
-        "license": "CC-BY-SA-3.0"
+        "license": "repository-authored"
       },
-      "grader": null,
-      "approx_input_tokens": 34,
-      "flashmix_slot": "chat",
       "output_budget": 4096
     },
     {
-      "id": "short:dolly:09074",
-      "kind": "short",
-      "prompt": "Use this text to answer.\n\nGladiator is a 2000 epic historical drama film directed by Ridley Scott and written by David Franzoni, John Logan, and William Nicholson.  It stars Russell Crowe, Joaquin Phoenix, Connie Nielsen, Ralf Möller, Oliver Reed (in his final role), Djimon Hounsou, Derek Jacobi, John Shrapnel, Richard Harris, and Tommy Flanagan. Crowe portrays Roman general Maximus Decimus Meridius, who is betrayed when Commodus, the ambitious son of Emperor Marcus Aurelius, murders his father and seizes the throne. Reduced to slavery, Maximus becomes a gladiator and rises through the ranks of the arena to avenge the murders of his family and his emperor.\n\nTask: Give me a short summary of the movie Gladiator.",
-      "enable_thinking": false,
+      "id": "prose:long:deep-sea-station",
+      "kind": "long_prose",
+      "prompt": "Write a detailed, atmospheric short story (at least 1,000 words) about a three-person crew aboard a bathypelagic research station near a newly mapped hydrothermal vent field in the South Pacific. Develop all three characters through dialogue and small habits, describe the sensory details of the habitat and submersible dive, build tension around an unexpected acoustic reading from the trench wall, and bring the story to a grounded, resonant conclusion.",
       "language": "en",
-      "domain": "general",
-      "task_type": "summarization",
+      "domain": "fiction",
+      "task_type": "creative-writing",
       "source": {
-        "dataset": "databricks/databricks-dolly-15k",
-        "split": "train",
-        "row_id": "9074",
-        "license": "CC-BY-SA-3.0"
+        "license": "repository-authored"
       },
-      "grader": null,
-      "approx_input_tokens": 190,
-      "flashmix_slot": "chat",
       "output_budget": 4096
     },
     {
-      "id": "short:dolly:00236",
-      "kind": "short",
-      "prompt": "Write the first paragraph of a blog post describing the appeal of Boston as a tourist destination",
-      "enable_thinking": true,
+      "id": "prose:long:distributed-consensus",
+      "kind": "long_prose",
+      "prompt": "Write an in-depth technical essay (at least 900 words) explaining distributed consensus in plain prose without code snippets. Walk through why naive primary-backup replication fails under network partitions, how quorum-based protocols like Paxos and Raft prevent split-brain scenarios, the role of leader leases and log compaction, and the real-world operational trade-offs engineers face when deploying consensus-backed metadata stores across multiple availability zones.",
       "language": "en",
-      "domain": "general",
-      "task_type": "writing",
+      "domain": "systems",
+      "task_type": "explainer",
       "source": {
-        "dataset": "databricks/databricks-dolly-15k",
-        "split": "train",
-        "row_id": "236",
-        "license": "CC-BY-SA-3.0"
+        "license": "repository-authored"
       },
-      "grader": null,
-      "approx_input_tokens": 37,
-      "flashmix_slot": "chat",
       "output_budget": 4096
     },
     {
-      "id": "short:dolly:13163",
-      "kind": "short",
-      "prompt": "Use this text to answer.\n\nSeattle SuperSonics won the NBA championship in 1979. The franchise won Western Conference titles in 1978, 1979 and 1996; and six divisional titles—their last being in 2005—five in the Pacific Division and one in the Northwest Division. The franchise attained a 1,745–1,585 (.524) regular season win–loss record, as well as a 107–110 (.493) playoff win–loss record during its time in Seattle.[citation needed] Both marks would rank in the top half of the NBA's all-time standings. Settlement terms of a lawsuit between the city of Seattle and Clay Bennett's ownership group stipulated SuperSonics' banners, trophies and retired jerseys remain in Seattle; the nickname, logo and color scheme are available to any subsequent NBA team that plays at KeyArena subject to NBA approval. The SuperSonics' franchise history, however, would be shared with Thunder.\n\nTask: In which year did the Seattle SuperSonics win the NBA championship?",
-      "enable_thinking": false,
+      "id": "prose:long:urban-transit",
+      "kind": "long_prose",
+      "prompt": "Write a thorough comparative analysis (at least 900 words) evaluating bus rapid transit, light rail, and grade-separated heavy rail for a fast-growing metropolitan region of two million residents. Organize the response into clear sections covering capital and operating costs, right-of-way and land-use integration, peak capacity and reliability, phasing strategies over a twenty-year horizon, and common political or engineering pitfalls seen in real-world projects.",
       "language": "en",
-      "domain": "general",
-      "task_type": "extraction",
+      "domain": "urban-planning",
+      "task_type": "analysis",
       "source": {
-        "dataset": "databricks/databricks-dolly-15k",
-        "split": "train",
-        "row_id": "13163",
-        "license": "CC-BY-SA-3.0"
+        "license": "repository-authored"
       },
-      "grader": {
-        "type": "reference_f1",
-        "references": [
-          "1979"
-        ]
-      },
-      "approx_input_tokens": 259,
-      "flashmix_slot": "chat",
       "output_budget": 4096
     },
     {
-      "id": "short:dolly:14628",
-      "kind": "short",
-      "prompt": "Tell me whether these sports use a ball or not: golf, gymnastics, boxing, soccer, football, wrestling",
-      "enable_thinking": false,
+      "id": "prose:long:sourdough-fermentation",
+      "kind": "long_prose",
+      "prompt": "Write a complete, detailed guide (at least 900 words) to the food science and craft of naturally leavened sourdough bread. Cover the symbiosis between wild yeasts and lactic acid bacteria, how flour protein and enzymatic activity shape gluten development, the effects of hydration, temperature, and cold retardation on flavor and crumb structure, and a structured troubleshooting section diagnosing dense loaves, gummy interiors, weak oven spring, and excessive acidity.",
       "language": "en",
-      "domain": "general",
-      "task_type": "classification",
+      "domain": "culinary-science",
+      "task_type": "guide",
       "source": {
-        "dataset": "databricks/databricks-dolly-15k",
-        "split": "train",
-        "row_id": "14628",
-        "license": "CC-BY-SA-3.0"
+        "license": "repository-authored"
       },
-      "grader": null,
-      "approx_input_tokens": 43,
-      "flashmix_slot": "chat",
       "output_budget": 4096
     },
     {
-      "id": "short:dolly:13130",
-      "kind": "short",
-      "prompt": "what to ask when interviewing doulas?",
-      "enable_thinking": false,
+      "id": "prose:long:modern-gpu-architecture",
+      "kind": "long_prose",
+      "prompt": "Write a detailed technical explainer (at least 900 words) on how modern GPU hardware executes large language model inference. Contrast the compute-bound nature of prompt prefill with the memory-bandwidth-bound nature of autoregressive token generation, explain how KV caching, continuous batching, grouped-query attention, and weight quantization interact with HBM bandwidth and SRAM capacity, and discuss how these bottlenecks shift as context length and concurrent users scale up.",
       "language": "en",
-      "domain": "general",
-      "task_type": "brainstorming",
+      "domain": "hardware",
+      "task_type": "explainer",
       "source": {
-        "dataset": "databricks/databricks-dolly-15k",
-        "split": "train",
-        "row_id": "13130",
-        "license": "CC-BY-SA-3.0"
+        "license": "repository-authored"
       },
-      "grader": null,
-      "approx_input_tokens": 29,
-      "flashmix_slot": "chat",
       "output_budget": 4096
     },
     {
-      "id": "short:oasst2:ab325542-2c95-4b72-af78-e49104fac145",
-      "kind": "short",
-      "prompt": "Wie programmier ich meine eigene mini chatbot KI?",
-      "enable_thinking": false,
+      "id": "prose:long:silk-road-cities",
+      "kind": "long_prose",
+      "prompt": "Write a richly detailed historical essay (at least 900 words) comparing three major oasis hubs along the Silk Road: Samarkand, Bukhara, and Dunhuang. Explore how geography and irrigation sustained urban life in arid landscapes, how caravanserais, guilds, and credit instruments enabled long-distance trade, and how the movement of artisans, scholars, and pilgrims shaped architecture, religious art, and manuscript preservation across centuries.",
       "language": "en",
-      "domain": "open-assistant",
-      "task_type": "open-ended",
+      "domain": "history",
+      "task_type": "essay",
       "source": {
-        "dataset": "OpenAssistant/oasst2",
-        "split": "all",
-        "row_id": "ab325542-2c95-4b72-af78-e49104fac145",
-        "license": "Apache-2.0"
+        "license": "repository-authored"
       },
-      "grader": null,
-      "approx_input_tokens": 31,
-      "flashmix_slot": "chat",
       "output_budget": 4096
     },
     {
-      "id": "short:dolly:05318",
-      "kind": "short",
-      "prompt": "Why are pools fun?",
-      "enable_thinking": false,
+      "id": "prose:long:alpine-expedition",
+      "kind": "long_prose",
+      "prompt": "Write an engaging, richly descriptive short story (at least 1,000 words) following two veteran mountaineers crossing a high granite ridge in late October when an unforecasted squall rolls in ahead of sunset. Focus on their decision-making under pressure, the physical rhythm of movement over rock and wind-packed snow, the quiet history between them, and their descent to an old stone bivouac hut after dark.",
       "language": "en",
-      "domain": "general",
-      "task_type": "qa",
+      "domain": "fiction",
+      "task_type": "creative-writing",
       "source": {
-        "dataset": "databricks/databricks-dolly-15k",
-        "split": "train",
-        "row_id": "5318",
-        "license": "CC-BY-SA-3.0"
+        "license": "repository-authored"
       },
-      "grader": null,
-      "approx_input_tokens": 25,
-      "flashmix_slot": "chat",
       "output_budget": 4096
     },
     {
-      "id": "short:dolly:04683",
-      "kind": "short",
-      "prompt": "How can Bernoulli's principle be derived from Newton's second law of motion?\n\nBernoulli's principle is a key concept in fluid dynamics that relates pressure, speed and height. Bernoulli's principle states that an increase in the speed of a fluid occurs simultaneously with a decrease in static pressure or a decrease in the fluid's potential energy.  The principle is named after the Swiss mathematician and physicist Daniel Bernoulli, who published it in his book Hydrodynamica in 1738.Although Bernoulli deduced that pressure decreases when the flow speed increases, it was Leonhard Euler in 1752 who derived Bernoulli's equation in its usual form. The principle is only applicable for isentropic flows: when the effects of irreversible processes (like turbulence) and non-adiabatic processes (e.g. thermal radiation) are small and can be neglected.\nBernoulli's principle can be derived from the principle of conservation of energy. This states that, in a steady flow, the sum of all forms of energy in a fluid is the same at all points that are free of viscous forces. This requires that the sum of kinetic energy, potential energy and internal energy remains constant. Thus an increase in the speed of the fluid—implying an increase in its kinetic energy (dynamic pressure)—occurs with a simultaneous decrease in (the sum of) its potential energy (including the static pressure) and internal energy. If the fluid is flowing out of a reservoir, the sum of all forms of energy is the same because in a reservoir the energy per unit volume (the sum of pressure and gravitational potential ρ g h) is the same everywhere.\nBernoulli's principle can also be derived directly from Isaac Newton's second Law of Motion. If a small volume of fluid is flowing horizontally from a region of high pressure to a region of low pressure, then there is more pressure behind than in front. This gives a net force on the volume, accelerating it along the streamline.\nFluid particles are subject only to pressure and their own weight. If a fluid is flowing horizontally and along a section of a streamline, where the speed increases it can only be because the fluid on that section has moved from a region of higher pressure to a region of lower pressure; and if its speed decreases, it can only be because it has moved from a region of lower pressure to a region of higher pressure. Consequently, within a fluid flowing horizontally, the highest speed occurs where the pressure is lowest, and the lowest speed occurs where the pressure is highest.",
-      "enable_thinking": true,
+      "id": "prose:long:renewable-grid-storage",
+      "kind": "long_prose",
+      "prompt": "Write a comprehensive engineering and economic comparison (at least 900 words) of utility-scale energy storage technologies used to balance high-renewable electric grids: pumped-storage hydropower, lithium-iron-phosphate batteries, compressed-air energy storage, and high-temperature thermal storage. Analyze round-trip efficiency, duration economics from four hours to multi-day lulls, siting and supply-chain constraints, and how grid operators combine short- and long-duration assets.",
       "language": "en",
-      "domain": "general",
-      "task_type": "summarization",
+      "domain": "energy",
+      "task_type": "analysis",
       "source": {
-        "dataset": "databricks/databricks-dolly-15k",
-        "split": "train",
-        "row_id": "4683",
-        "license": "CC-BY-SA-3.0"
+        "license": "repository-authored"
       },
-      "grader": null,
-      "approx_input_tokens": 551,
-      "flashmix_slot": "chat",
       "output_budget": 4096
     },
     {
-      "id": "short:dolly:07168",
-      "kind": "short",
-      "prompt": "Write the introduction to a story about a rocket ship on its way to a distant galaxy",
-      "enable_thinking": false,
+      "id": "prose:long:music-acoustics",
+      "kind": "long_prose",
+      "prompt": "Write an in-depth essay (at least 900 words) on the architectural acoustics of symphony concert halls. Explain concepts such as reverberation time, early lateral reflections, clarity, warmth, and diffusion in clear prose, compare classic shoebox halls with modern vineyard-style halls, discuss how interior materials and audience absorption alter sound, and trace how orchestral composition itself co-evolved with the acoustics of the spaces where works were premiered.",
       "language": "en",
-      "domain": "general",
-      "task_type": "writing",
+      "domain": "acoustics",
+      "task_type": "essay",
       "source": {
-        "dataset": "databricks/databricks-dolly-15k",
-        "split": "train",
-        "row_id": "7168",
-        "license": "CC-BY-SA-3.0"
+        "license": "repository-authored"
       },
-      "grader": null,
-      "approx_input_tokens": 37,
-      "flashmix_slot": "chat",
-      "output_budget": 4096
-    },
-    {
-      "id": "short:dolly:02790",
-      "kind": "short",
-      "prompt": "From the passage below, please extract the most recent country to join NATO.\n\nNATO is a military alliance of twenty-nine European and two North American countries that constitutes a system of collective defense. The process of joining the alliance is governed by Article 10 of the North Atlantic Treaty, which allows for the invitation of \"other European States\" only and by subsequent agreements. Countries wishing to join must meet certain requirements and complete a multi-step process involving political dialog and military integration. The accession process is overseen by the North Atlantic Council, NATO's governing body. NATO was formed in 1949 with twelve founding members and has added new members nine times. The first additions were Greece and Turkey in 1952. In May 1955, West Germany joined NATO, which was one of the conditions agreed to as part of the end of the country's occupation by France, the United Kingdom, and the United States, prompting the Soviet Union to form their own collective security alliance (commonly called the Warsaw Pact) later that month. Following the end of the Franco regime, newly-democratic Spain chose to join NATO in 1982.\n\nIn 1990, the negotiators reached an agreement that a reunified Germany would be in NATO under West Germany's existing membership. The dissolution of the Soviet Union in 1991 led many former Warsaw Pact and post-Soviet states to initiate discussions about joining NATO. Poland, Hungary, and the Czech Republic became NATO members in 1999, amid much debate within NATO itself and Russian opposition. NATO then formalized the process of joining the organization with \"Membership Action Plans\", which aided the accession of seven Central and Eastern Europe countries shortly before the 2004 Istanbul summit: Bulgaria, Estonia, Latvia, Lithuania, Romania, Slovakia, and Slovenia. Two countries on the Adriatic Sea—Albania and Croatia—joined on 1 April 2009 before the 2009 Strasbourg–Kehl summit. The next member states to join NATO were Montenegro on 5 June 2017, North Macedonia on 27 March 2020 and Finland on 4 April 2023.\n\nRussia's invasion of Ukraine prompted Finland and Sweden to apply for NATO membership in May 2022, and the ratification process for Sweden is in progress. Finland officially joined on 4 April 2023. Ukraine applied for NATO membership in September 2022 after Russia claimed to annex part of its territory. Two other states have formally informed NATO of their membership aspirations: Bosnia and Herzegovina and Georgia. Kosovo also aspires to join NATO. Joining the alliance is a debate topic in several other European countries outside the alliance, including Austria, Ireland, Malta, Moldova, and Serbia.",
-      "enable_thinking": false,
-      "language": "en",
-      "domain": "general",
-      "task_type": "extraction",
-      "source": {
-        "dataset": "databricks/databricks-dolly-15k",
-        "split": "train",
-        "row_id": "2790",
-        "license": "CC-BY-SA-3.0"
-      },
-      "grader": {
-        "type": "reference_f1",
-        "references": [
-          "Russia's invasion of Ukraine prompted Finland and Sweden to apply for NATO membership in May 2022. Finland officially joined NATO on April 4, 2023."
-        ]
-      },
-      "approx_input_tokens": 605,
-      "flashmix_slot": "chat",
-      "output_budget": 4096
-    },
-    {
-      "id": "short:dolly:06935",
-      "kind": "short",
-      "prompt": "Which of these are Teenage Mutant Ninja Turtles: Leonardo, Guido, Shredder, Luca, Enzo, Maximiliano, Giulia, Donatello, Raphael, Diego, Pedro, Michelangelo, John",
-      "enable_thinking": false,
-      "language": "en",
-      "domain": "general",
-      "task_type": "classification",
-      "source": {
-        "dataset": "databricks/databricks-dolly-15k",
-        "split": "train",
-        "row_id": "6935",
-        "license": "CC-BY-SA-3.0"
-      },
-      "grader": null,
-      "approx_input_tokens": 63,
-      "flashmix_slot": "chat",
-      "output_budget": 4096
-    },
-    {
-      "id": "short:dolly:12331",
-      "kind": "short",
-      "prompt": "Give me a bulleted list of who received the last best player awards at the World Cup.",
-      "enable_thinking": false,
-      "language": "en",
-      "domain": "general",
-      "task_type": "brainstorming",
-      "source": {
-        "dataset": "databricks/databricks-dolly-15k",
-        "split": "train",
-        "row_id": "12331",
-        "license": "CC-BY-SA-3.0"
-      },
-      "grader": null,
-      "approx_input_tokens": 39,
-      "flashmix_slot": "chat",
-      "output_budget": 4096
-    },
-    {
-      "id": "short:oasst2:8b86f6b2-1745-4b4b-8a3c-73ee439376e7",
-      "kind": "short",
-      "prompt": "Crea una clase para el control de subida y descarga de multiples archivos, de manera asincrónica, si un arhivo falla en subir continúa en el siguiente y emite un evento de error para el archivo fallido, si un arhivo falla en descargar pon la información de un placeholder PNG en su lugar y emite un error de descarga en el archivo que fallo.",
-      "enable_thinking": false,
-      "language": "es",
-      "domain": "open-assistant",
-      "task_type": "open-ended",
-      "source": {
-        "dataset": "OpenAssistant/oasst2",
-        "split": "all",
-        "row_id": "8b86f6b2-1745-4b4b-8a3c-73ee439376e7",
-        "license": "Apache-2.0"
-      },
-      "grader": null,
-      "approx_input_tokens": 97,
-      "flashmix_slot": "chat",
-      "output_budget": 4096
-    },
-    {
-      "id": "short:dolly:08619",
-      "kind": "short",
-      "prompt": "Why are plant leaves green?",
-      "enable_thinking": false,
-      "language": "en",
-      "domain": "general",
-      "task_type": "qa",
-      "source": {
-        "dataset": "databricks/databricks-dolly-15k",
-        "split": "train",
-        "row_id": "8619",
-        "license": "CC-BY-SA-3.0"
-      },
-      "grader": null,
-      "approx_input_tokens": 26,
-      "flashmix_slot": "chat",
       "output_budget": 4096
     }
   ]

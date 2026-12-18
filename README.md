@@ -50,7 +50,7 @@ see `workloads/NOTICE.md`):
 | preset    | what it contains                                        |
 |-----------|---------------------------------------------------------|
 | `agentic` | 8 multi-turn tool-calling scenarios (default 4 turns, feeds back tool results + follow-ups) |
-| `prose`   | short chat (Dolly, oasst2) + long-document tasks       |
+| `prose`   | 10 long-form prose prompts (essays, explainers, analyses, fiction; 500+ output tokens) |
 | `code`    | HumanEval / MBPP code generation (thinking on)         |
 
 ```sh
