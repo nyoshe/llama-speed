@@ -24,6 +24,13 @@ Defaults to dosei (`http://dosei:18020`); override with `--url` or
 # 12 runs per workload with 4 requests in flight at a time
 ./llama-speed test "Qwen4-35B-A3B KF4" -c 4 --runs 12
 
+# benchmark only the long-context prompt lengths (16k, 64k, 128k)
+./llama-speed test "Qwen4-35B-A3B KF4" --workload ctx
+
+# custom prompt lengths, or skip prompt-length benchmarks
+./llama-speed test "Qwen4-35B-A3B KF4" --prompt-lengths 8k,32k,64k
+./llama-speed test "Qwen4-35B-A3B KF4" --prompt-lengths none
+
 # skip reasoning tokens for raw generation speed (reasoning models)
 ./llama-speed test Edge0-145B --no-think
 
@@ -69,14 +76,17 @@ from each (`--runs N` gives N per preset). The scenario id is shown per run.
 | metric        | meaning                                                        |
 |---------------|----------------------------------------------------------------|
 | TTFT          | time to first streamed token (includes model load when cold)   |
+| pp tok/s      | prompt processing (prefill) speed (`prompt tokens / TTFT`)     |
 | gen tok/s     | completion tokens / generation time (from SSE usage stats, or chunk count as fallback) |
 | total tok/s   | aggregate server throughput across concurrent runs (`total tokens / wall time`) |
 | wall          | wall-clock duration for a workload group (shown when `--concurrency > 1`) |
 | total         | full request duration                                          |
 
 
-The report aggregates runs into per-workload averages plus an overall
-average:
+The report aggregates runs into per-workload averages plus a prompt-length
+scaling table (`16k`, `64k`, `128k` by default, with unique per-run prefixes
+to avoid false KV prefix cache hits; lengths exceeding the model's reported
+`context_length` are skipped automatically):
 
 ```
  workload   |    avg tok/s |   avg TTFT | avg tokens
@@ -86,11 +96,18 @@ average:
  code       |       394.00 |      0.08s |       4591
 ----------------------------------------------------
  ALL        |       355.93 |      0.07s |       2026
+
+ prompt len | prompt tok |     pp tok/s |    gen tok/s |   avg TTFT | avg tokens
+--------------------------------------------------------------------------------
+ 16k        |      16042 |      4215.30 |       182.40 |      3.81s |        256
+ 64k        |      64120 |      3104.85 |       112.15 |     20.65s |        256
+ 128k       |     128210 |      2280.10 |        74.80 |     56.23s |        256
 ```
 
-With `--concurrency > 1`, each workload runs up to `N` requests in flight
-and the table adds aggregate `total tok/s` and `wall` columns (and `--json`
-emits a summary object containing both per-workload aggregates and `runs`).
+With `--concurrency > 1`, each workload and prompt length runs up to `N`
+requests in flight and both tables add aggregate `total tok/s` and `wall`
+columns (and `--json` emits a summary object containing per-workload
+aggregates, `prompt_lengths`, and `runs`).
 
 A `tok/s` of `-` means the generation window was too short (<50 ms, e.g.
 tiny tool-call replies) to measure meaningfully; such runs still count
@@ -106,6 +123,8 @@ was unloaded and flags the cold start in the report.
 - `--temperature <F>` — sampling temperature (default 0.7)
 - `--runs <N>` — runs per workload (defaults to `--concurrency`); each picks a random scenario
 - `-c`, `--concurrency <N>` — concurrent requests in flight per workload (default 1)
+- `--workload <NAME>` — single preset (`agentic`, `prose`, `code`, `ctx` for prompt lengths only) or JSON file
+- `--prompt-lengths <LIST>` — comma-separated prompt lengths (default `16k,64k,128k`; `none` to skip)
 - `--no-think` — disable thinking via `chat_template_kwargs` for reasoning models
 - `--timeout <S>` — per-request timeout in seconds (default 900)
 - `--json` — JSON output

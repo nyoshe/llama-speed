@@ -7,9 +7,12 @@ use serde::{Deserialize, Serialize};
 
 const DEFAULT_URL: &str = "http://dosei:18020";
 const DEFAULT_PROMPT: &str = "Write a detailed explanation of how large language model inference works, covering prompt processing and token generation.";
+const DEFAULT_PROMPT_LENGTHS: &str = "16k,64k,128k";
 /// Minimum generation window for a tokens/sec figure; shorter bursts (e.g.
 /// tiny tool-call replies) are too noisy to divide by.
 const RATE_MIN_S: f64 = 0.05;
+/// Minimum TTFT window for prompt processing speed (tokens/sec).
+const PP_RATE_MIN_S: f64 = 0.001;
 
 #[derive(Parser)]
 #[command(
@@ -65,10 +68,14 @@ struct TestArgs {
     /// Per-request timeout in seconds (cold loads can take minutes)
     #[arg(long, default_value_t = 900.0)]
     timeout: f64,
-    /// Workload preset (agentic, prose, code) or path to a workload JSON
+    /// Workload preset (agentic, prose, code, ctx) or path to a workload JSON
     /// file; cycles through its scenarios across runs
     #[arg(long)]
     workload: Option<String>,
+    /// Comma-separated prompt lengths to benchmark (e.g. 16k,64k,128k, or none).
+    /// Defaults to 16k,64k,128k when --workload is omitted or set to ctx
+    #[arg(long)]
+    prompt_lengths: Option<String>,
     /// JSON output
     #[arg(long)]
     json: bool,
@@ -105,6 +112,8 @@ struct RunMetrics {
     completion_tokens: u64,
     prompt_tokens: u64,
     chunks: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_tok_per_s: Option<f64>,
     tok_per_s: Option<f64>,
     rate_basis: Option<String>,
     workload: Option<String>,
@@ -283,7 +292,7 @@ fn load_workloads(name: Option<&str>) -> Result<Vec<WorkloadGroup>> {
     }
 }
 
-/// Small xorshift RNG for scenario selection (seeded from the clock).
+/// Small xorshift RNG for scenario selection and prompt synthesis.
 struct Rng(u64);
 
 impl Rng {
@@ -295,14 +304,198 @@ impl Rng {
         Rng(seed | 1)
     }
 
-    fn index(&mut self, len: usize) -> usize {
+    fn next_u64(&mut self) -> u64 {
         let mut x = self.0;
         x ^= x << 13;
         x ^= x >> 7;
         x ^= x << 17;
         self.0 = x;
-        (x % len as u64) as usize
+        x
     }
+
+    fn index(&mut self, len: usize) -> usize {
+        (self.next_u64() % len as u64) as usize
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PromptLengthSpec {
+    label: String,
+    target_tokens: u32,
+}
+
+fn is_prompt_len_only_workload(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "ctx" | "context" | "prompt-lengths" | "prompts" | "none"
+    )
+}
+
+fn parse_prompt_lengths(spec: &str) -> Result<Vec<PromptLengthSpec>> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for raw in trimmed.split(',') {
+        let item = raw.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let lower = item.to_ascii_lowercase();
+        let (target_tokens, label) = if let Some(num) = lower.strip_suffix('k') {
+            let k: u32 = num.parse().with_context(|| {
+                format!("invalid prompt length {item:?} (expected e.g. 16k, 64k, 128k, or none)")
+            })?;
+            let tokens = k
+                .checked_mul(1000)
+                .filter(|&v| v > 0)
+                .with_context(|| format!("invalid prompt length {item:?}"))?;
+            (tokens, format!("{k}k"))
+        } else {
+            let tokens: u32 = lower.parse().with_context(|| {
+                format!("invalid prompt length {item:?} (expected e.g. 16k, 64k, 128k, or none)")
+            })?;
+            if tokens == 0 {
+                bail!("invalid prompt length {item:?}: must be > 0");
+            }
+            (tokens, tokens.to_string())
+        };
+        out.push(PromptLengthSpec {
+            label,
+            target_tokens,
+        });
+    }
+    Ok(out)
+}
+
+fn resolve_prompt_lengths(args: &TestArgs) -> Result<Vec<PromptLengthSpec>> {
+    match args.prompt_lengths.as_deref() {
+        Some(spec) => parse_prompt_lengths(spec),
+        None => {
+            if args
+                .workload
+                .as_deref()
+                .map_or(true, is_prompt_len_only_workload)
+            {
+                parse_prompt_lengths(DEFAULT_PROMPT_LENGTHS)
+            } else {
+                Ok(Vec::new())
+            }
+        }
+    }
+}
+
+/// Varied common-word sentences with calibrated BPE token counts (~18 tokens each)
+/// so synthetic long-context prompts hit target token counts accurately across
+/// modern tokenizers without triggering degenerate repetition.
+const FILLER_SENTENCES: &[(&str, u32)] = &[
+    (
+        "The cluster router checked every active worker node and recorded the latest queue depth for review.",
+        18,
+    ),
+    (
+        "Each incoming request entered the main buffer while the scheduler balanced memory across all four cards.",
+        18,
+    ),
+    (
+        "When traffic spiked during the evening test window, the gateway held steady without dropping a single stream.",
+        19,
+    ),
+    (
+        "Engineers reviewed the hourly metrics chart and compared latency before and after the kernel driver update.",
+        18,
+    ),
+    (
+        "A background job scanned the storage pool, verified block checksums, and archived older trace files to disk.",
+        19,
+    ),
+    (
+        "During warm cache runs, response times dropped sharply because repeated prefix blocks stayed resident in memory.",
+        18,
+    ),
+    (
+        "The load driver varied prompt sizes across batches to measure both prefill throughput and steady decode rate.",
+        19,
+    ),
+    (
+        "Network sockets stayed open across turns so client threads avoided extra handshake delay on local links.",
+        18,
+    ),
+    (
+        "Power sensors logged board temperature and fan speed every second while the matrix units ran near peak load.",
+        19,
+    ),
+    (
+        "After the config change, batching efficiency improved on medium prompts while tail latency stayed within limits.",
+        18,
+    ),
+    (
+        "The benchmark runner seeded each session uniquely so prefix caches could not bypass real prompt processing.",
+        18,
+    ),
+    (
+        "Short chat turns finished in under a second, whereas long document summaries exercised memory bandwidth heavily.",
+        18,
+    ),
+    (
+        "Operators inspected the server logs and confirmed that every slot returned clean usage counts on completion.",
+        17,
+    ),
+    (
+        "Once the first model finished loading from local flash, subsequent waves started streaming tokens right away.",
+        17,
+    ),
+    (
+        "Memory pressure increased linearly with sequence length as attention layers scanned a wider history window.",
+        16,
+    ),
+    (
+        "The test harness collected per-stream timings and wall-clock totals to separate user speed from server throughput.",
+        19,
+    ),
+];
+
+/// Synthesize a prompt of roughly `target_tokens` tokens with a unique per-run
+/// prefix nonce to prevent KV prefix cache reuse across runs or lengths.
+fn build_prompt_of_length(target_tokens: u32, label: &str, seed: u64) -> String {
+    const SUFFIX: &str = "\n\nBased on the observation logs above, write a concise technical summary covering the recurring system patterns, throughput behavior, and key operational findings.";
+    const PREFIX_TOKENS: u32 = 28;
+    const SUFFIX_TOKENS: u32 = 26;
+
+    let mut rng = Rng(seed | 1);
+    let mut out = String::with_capacity((target_tokens as usize).saturating_mul(5) + 512);
+    out.push_str(&format!(
+        "Benchmark session {seed:016x} ({label} context test). Below is a sequence of system observation logs:\n\n"
+    ));
+
+    let mut est_tokens: u32 = PREFIX_TOKENS + SUFFIX_TOKENS;
+    let mut para_no: u32 = 0;
+
+    while est_tokens < target_tokens {
+        para_no += 1;
+        if para_no > 1 {
+            out.push_str("\n\n");
+            est_tokens = est_tokens.saturating_add(1);
+        }
+        out.push_str(&format!("[log {para_no:04}] "));
+        est_tokens = est_tokens.saturating_add(8);
+
+        for s_idx in 0..5 {
+            if est_tokens >= target_tokens {
+                break;
+            }
+            if s_idx > 0 {
+                out.push(' ');
+            }
+            let (sentence, tok_est) = FILLER_SENTENCES[rng.index(FILLER_SENTENCES.len())];
+            out.push_str(sentence);
+            est_tokens = est_tokens.saturating_add(tok_est);
+        }
+    }
+
+    out.push_str(SUFFIX);
+    out
 }
 
 fn resolve_run_counts(args: &TestArgs) -> (usize, usize) {
@@ -320,6 +513,14 @@ struct GroupResult {
     results: Vec<StreamResult>,
 }
 
+struct PromptLengthGroupResult {
+    label: String,
+    target_tokens: u32,
+    wall_s: f64,
+    results: Vec<StreamResult>,
+    note: Option<String>,
+}
+
 #[derive(Serialize)]
 struct GroupSummary {
     workload: String,
@@ -330,6 +531,23 @@ struct GroupSummary {
     avg_tok_per_s: Option<f64>,
     avg_ttft_s: Option<f64>,
     avg_tokens: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct PromptLengthSummary {
+    label: String,
+    target_tokens: u32,
+    runs: usize,
+    wall_s: f64,
+    avg_prompt_tokens: Option<u64>,
+    avg_pp_tok_per_s: Option<f64>,
+    total_tokens: u64,
+    total_tok_per_s: Option<f64>,
+    avg_tok_per_s: Option<f64>,
+    avg_ttft_s: Option<f64>,
+    avg_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
 }
 
 struct OverallSummary {
@@ -343,22 +561,31 @@ struct OverallSummary {
 }
 
 #[derive(Serialize)]
-struct ConcurrencyReport<'a> {
+struct BenchmarkReport<'a> {
     model: &'a str,
     concurrency: usize,
     runs_per_workload: usize,
-    wall_s: f64,
-    total_tokens: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wall_s: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     total_tok_per_s: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     avg_tok_per_s: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     avg_ttft_s: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     avg_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     workloads: Vec<GroupSummary>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    prompt_lengths: Vec<PromptLengthSummary>,
     runs: Vec<&'a RunMetrics>,
 }
 
 async fn cmd_test(client: &reqwest::Client, base: &str, args: TestArgs) -> Result<()> {
-    // Pre-check model exists and note cold/warm state
+    // Pre-check model exists and note cold/warm state + context length
     let models: ModelsResp = client
         .get(format!("{base}/v1/models"))
         .send()
@@ -369,6 +596,7 @@ async fn cmd_test(client: &reqwest::Client, base: &str, args: TestArgs) -> Resul
         .await?;
 
     let mut pre_status: Option<String> = None;
+    let mut model_ctx: Option<u64> = None;
     for m in &models.data {
         if m.id == args.model {
             pre_status = m
@@ -376,6 +604,7 @@ async fn cmd_test(client: &reqwest::Client, base: &str, args: TestArgs) -> Resul
                 .as_ref()
                 .and_then(|s| s.value.clone())
                 .or_else(|| Some("unknown".into()));
+            model_ctx = m.context_length;
             break;
         }
     }
@@ -388,14 +617,26 @@ async fn cmd_test(client: &reqwest::Client, base: &str, args: TestArgs) -> Resul
         );
     };
 
-    let groups = load_workloads(args.workload.as_deref())?;
-    if groups.is_empty() {
-        bail!("no workloads found");
+    let run_workloads = !args
+        .workload
+        .as_deref()
+        .map_or(false, is_prompt_len_only_workload);
+    let groups = if run_workloads {
+        load_workloads(args.workload.as_deref())?
+    } else {
+        Vec::new()
+    };
+    let prompt_length_specs = resolve_prompt_lengths(&args)?;
+    if groups.is_empty() && prompt_length_specs.is_empty() {
+        bail!("no workloads or prompt lengths selected");
     }
+
     let (concurrency, runs_per) = resolve_run_counts(&args);
-    let total = groups.len() * runs_per;
+    let total = (groups.len() + prompt_length_specs.len()) * runs_per;
     let mut rng = Rng::new();
     let mut group_results: Vec<GroupResult> = Vec::with_capacity(groups.len());
+    let mut prompt_len_results: Vec<PromptLengthGroupResult> =
+        Vec::with_capacity(prompt_length_specs.len());
     let mut cold = pre_status == "unloaded";
     let mut run_no = 0;
 
@@ -480,25 +721,159 @@ async fn cmd_test(client: &reqwest::Client, base: &str, args: TestArgs) -> Resul
         cold = false; // warm from here on
     }
 
+    struct PromptLenRunSpec {
+        run_no: usize,
+        seed: u64,
+    }
+
+    for pl_spec in &prompt_length_specs {
+        if let Some(ctx) = model_ctx {
+            if (pl_spec.target_tokens as u64) + (args.max_tokens as u64) > ctx {
+                let reason = format!("exceeds model context length ({ctx})");
+                eprintln!("[prompt-len {}] skipped: {}", pl_spec.label, reason);
+                run_no += runs_per;
+                prompt_len_results.push(PromptLengthGroupResult {
+                    label: pl_spec.label.clone(),
+                    target_tokens: pl_spec.target_tokens,
+                    wall_s: 0.0,
+                    results: Vec::new(),
+                    note: Some(reason),
+                });
+                continue;
+            }
+        }
+
+        let mut specs: Vec<PromptLenRunSpec> = Vec::with_capacity(runs_per);
+        for _ in 0..runs_per {
+            run_no += 1;
+            specs.push(PromptLenRunSpec {
+                run_no,
+                seed: rng.next_u64(),
+            });
+        }
+
+        let group_cold = cold;
+        let args_ref = &args;
+        let label = pl_spec.label.as_str();
+        let target_tokens = pl_spec.target_tokens;
+        let group_start = Instant::now();
+        let batch_res: Result<Vec<StreamResult>> = stream::iter(specs)
+            .map(|spec| async move {
+                if total > 1 {
+                    if concurrency > 1 {
+                        eprintln!(
+                            "[run {}/{}] prompt-{} (started)",
+                            spec.run_no, total, label
+                        );
+                    } else {
+                        eprintln!("[run {}/{}] prompt-{}", spec.run_no, total, label);
+                    }
+                }
+                let prompt = build_prompt_of_length(target_tokens, label, spec.seed);
+                let mut sr = stream_chat(
+                    client,
+                    base,
+                    args_ref,
+                    &prompt,
+                    args_ref.max_tokens,
+                    None,
+                    spec.run_no,
+                )
+                .await?;
+                sr.metrics.was_cold = group_cold && spec.run_no <= concurrency;
+                sr.metrics.workload = Some(format!("ctx-{label}"));
+                sr.metrics.scenario = Some(format!("prompt-{label}"));
+                if let Some(err) = sr.error.as_deref() {
+                    bail!("run {} failed: {}", spec.run_no, err);
+                }
+                if concurrency > 1 && total > 1 {
+                    eprintln!(
+                        "[run {}/{}] prompt-{} (done in {:.2}s, {} tok/s)",
+                        spec.run_no,
+                        total,
+                        label,
+                        sr.metrics.total_s,
+                        sr.metrics
+                            .tok_per_s
+                            .map_or_else(|| "-".to_string(), |v| format!("{v:.1}"))
+                    );
+                }
+                Ok::<StreamResult, anyhow::Error>(sr)
+            })
+            .buffer_unordered(concurrency)
+            .try_collect()
+            .await;
+
+        let wall_s = group_start.elapsed().as_secs_f64();
+        match batch_res {
+            Ok(mut results) => {
+                results.sort_by_key(|r| r.metrics.run);
+                prompt_len_results.push(PromptLengthGroupResult {
+                    label: pl_spec.label.clone(),
+                    target_tokens: pl_spec.target_tokens,
+                    wall_s,
+                    results,
+                    note: None,
+                });
+                cold = false;
+            }
+            Err(e) => {
+                let reason = format!("{e:#}");
+                eprintln!("[prompt-len {}] failed: {}", pl_spec.label, reason);
+                prompt_len_results.push(PromptLengthGroupResult {
+                    label: pl_spec.label.clone(),
+                    target_tokens: pl_spec.target_tokens,
+                    wall_s,
+                    results: Vec::new(),
+                    note: Some(reason),
+                });
+            }
+        }
+    }
+
     let summary = summarize_groups(&group_results);
+    let prompt_summaries = summarize_prompt_lengths(&prompt_len_results);
 
     if args.json {
         let all_runs: Vec<&RunMetrics> = group_results
             .iter()
             .flat_map(|g| g.results.iter().map(|r| &r.metrics))
+            .chain(
+                prompt_len_results
+                    .iter()
+                    .flat_map(|p| p.results.iter().map(|r| &r.metrics)),
+            )
             .collect();
-        let out = if concurrency > 1 {
-            serde_json::to_value(ConcurrencyReport {
+        let out = if concurrency > 1 || !prompt_summaries.is_empty() {
+            let has_workloads = !summary.workloads.is_empty();
+            serde_json::to_value(BenchmarkReport {
                 model: &args.model,
                 concurrency,
                 runs_per_workload: runs_per,
-                wall_s: summary.wall_s,
-                total_tokens: summary.total_tokens,
-                total_tok_per_s: summary.total_tok_per_s,
-                avg_tok_per_s: summary.avg_tok_per_s,
-                avg_ttft_s: summary.avg_ttft_s,
-                avg_tokens: summary.avg_tokens,
+                wall_s: has_workloads.then_some(summary.wall_s),
+                total_tokens: has_workloads.then_some(summary.total_tokens),
+                total_tok_per_s: if has_workloads {
+                    summary.total_tok_per_s
+                } else {
+                    None
+                },
+                avg_tok_per_s: if has_workloads {
+                    summary.avg_tok_per_s
+                } else {
+                    None
+                },
+                avg_ttft_s: if has_workloads {
+                    summary.avg_ttft_s
+                } else {
+                    None
+                },
+                avg_tokens: if has_workloads {
+                    summary.avg_tokens
+                } else {
+                    None
+                },
                 workloads: summary.workloads,
+                prompt_lengths: prompt_summaries,
                 runs: all_runs,
             })?
         } else if all_runs.len() == 1 {
@@ -510,7 +885,16 @@ async fn cmd_test(client: &reqwest::Client, base: &str, args: TestArgs) -> Resul
         return Ok(());
     }
 
-    report(base, &args, concurrency, runs_per, &group_results, &summary)
+    report(
+        base,
+        &args,
+        concurrency,
+        runs_per,
+        &group_results,
+        &summary,
+        &prompt_len_results,
+        &prompt_summaries,
+    )
 }
 
 /// Stream metrics with an extra error slot that is not serialized.
@@ -642,6 +1026,13 @@ async fn stream_chat(
         _ => None,
     };
 
+    let prompt_tok_per_s = if prompt_tokens > 0 {
+        ttft.filter(|t| *t >= PP_RATE_MIN_S)
+            .map(|t| prompt_tokens as f64 / t)
+    } else {
+        None
+    };
+
     let (tok_per_s, rate_basis) = if completion_tokens > 0 {
         gen_s
             .filter(|g| *g >= RATE_MIN_S)
@@ -670,6 +1061,7 @@ async fn stream_chat(
             completion_tokens,
             prompt_tokens,
             chunks,
+            prompt_tok_per_s,
             tok_per_s,
             rate_basis,
             workload: None,
@@ -687,6 +1079,7 @@ fn fmt(v: Option<f64>, suffix: &str, nd: usize) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn report(
     base: &str,
     args: &TestArgs,
@@ -694,6 +1087,8 @@ fn report(
     runs_per: usize,
     groups: &[GroupResult],
     summary: &OverallSummary,
+    prompt_len_groups: &[PromptLengthGroupResult],
+    prompt_summaries: &[PromptLengthSummary],
 ) -> Result<()> {
     println!();
     println!("server:  {base}");
@@ -705,75 +1100,135 @@ fn report(
     if concurrency > 1 {
         println!("workers: {concurrency} concurrent, {runs_per} runs/workload");
     }
-    println!();
 
-    if concurrency > 1 {
-        let header = format!(
-            " {:<10} | {:>12} | {:>12} | {:>10} | {:>10} | {:>8}",
-            "workload", "total tok/s", "avg tok/s", "avg TTFT", "avg tokens", "wall"
-        );
-        println!("{header}");
-        println!("{}", "-".repeat(header.len()));
+    if !summary.workloads.is_empty() {
+        println!();
+        if concurrency > 1 {
+            let header = format!(
+                " {:<10} | {:>12} | {:>12} | {:>10} | {:>10} | {:>8}",
+                "workload", "total tok/s", "avg tok/s", "avg TTFT", "avg tokens", "wall"
+            );
+            println!("{header}");
+            println!("{}", "-".repeat(header.len()));
 
-        for w in &summary.workloads {
+            for w in &summary.workloads {
+                println!(
+                    " {:<10} | {:>12} | {:>12} | {:>10} | {:>10} | {:>8}",
+                    w.workload,
+                    fmt(w.total_tok_per_s, "", 2),
+                    fmt(w.avg_tok_per_s, "", 2),
+                    fmt(w.avg_ttft_s, "s", 2),
+                    w.avg_tokens
+                        .map_or_else(|| "-".to_string(), |t| t.to_string()),
+                    format!("{:.2}s", w.wall_s),
+                );
+            }
+
+            println!("{}", "-".repeat(header.len()));
             println!(
                 " {:<10} | {:>12} | {:>12} | {:>10} | {:>10} | {:>8}",
-                w.workload,
-                fmt(w.total_tok_per_s, "", 2),
-                fmt(w.avg_tok_per_s, "", 2),
-                fmt(w.avg_ttft_s, "s", 2),
-                w.avg_tokens
+                "ALL",
+                fmt(summary.total_tok_per_s, "", 2),
+                fmt(summary.avg_tok_per_s, "", 2),
+                fmt(summary.avg_ttft_s, "s", 2),
+                summary
+                    .avg_tokens
                     .map_or_else(|| "-".to_string(), |t| t.to_string()),
-                format!("{:.2}s", w.wall_s),
+                format!("{:.2}s", summary.wall_s),
             );
-        }
+        } else {
+            let header = format!(
+                " {:<10} | {:>12} | {:>10} | {:>10}",
+                "workload", "avg tok/s", "avg TTFT", "avg tokens"
+            );
+            println!("{header}");
+            println!("{}", "-".repeat(header.len()));
 
-        println!("{}", "-".repeat(header.len()));
-        println!(
-            " {:<10} | {:>12} | {:>12} | {:>10} | {:>10} | {:>8}",
-            "ALL",
-            fmt(summary.total_tok_per_s, "", 2),
-            fmt(summary.avg_tok_per_s, "", 2),
-            fmt(summary.avg_ttft_s, "s", 2),
-            summary
-                .avg_tokens
-                .map_or_else(|| "-".to_string(), |t| t.to_string()),
-            format!("{:.2}s", summary.wall_s),
-        );
-    } else {
-        let header = format!(
-            " {:<10} | {:>12} | {:>10} | {:>10}",
-            "workload", "avg tok/s", "avg TTFT", "avg tokens"
-        );
-        println!("{header}");
-        println!("{}", "-".repeat(header.len()));
+            for w in &summary.workloads {
+                println!(
+                    " {:<10} | {:>12} | {:>10} | {:>10}",
+                    w.workload,
+                    fmt(w.avg_tok_per_s, "", 2),
+                    fmt(w.avg_ttft_s, "s", 2),
+                    w.avg_tokens
+                        .map_or_else(|| "-".to_string(), |t| t.to_string()),
+                );
+            }
 
-        for w in &summary.workloads {
+            println!("{}", "-".repeat(header.len()));
             println!(
                 " {:<10} | {:>12} | {:>10} | {:>10}",
-                w.workload,
-                fmt(w.avg_tok_per_s, "", 2),
-                fmt(w.avg_ttft_s, "s", 2),
-                w.avg_tokens
+                "ALL",
+                fmt(summary.avg_tok_per_s, "", 2),
+                fmt(summary.avg_ttft_s, "s", 2),
+                summary
+                    .avg_tokens
                     .map_or_else(|| "-".to_string(), |t| t.to_string()),
             );
         }
+    }
 
-        println!("{}", "-".repeat(header.len()));
-        println!(
-            " {:<10} | {:>12} | {:>10} | {:>10}",
-            "ALL",
-            fmt(summary.avg_tok_per_s, "", 2),
-            fmt(summary.avg_ttft_s, "s", 2),
-            summary
-                .avg_tokens
-                .map_or_else(|| "-".to_string(), |t| t.to_string()),
-        );
+    if !prompt_summaries.is_empty() {
+        println!();
+        if concurrency > 1 {
+            let header = format!(
+                " {:<10} | {:>10} | {:>12} | {:>12} | {:>12} | {:>10} | {:>8}",
+                "prompt len", "prompt tok", "pp tok/s", "total tok/s", "gen tok/s", "avg TTFT", "wall"
+            );
+            println!("{header}");
+            println!("{}", "-".repeat(header.len()));
+
+            for p in prompt_summaries {
+                println!(
+                    " {:<10} | {:>10} | {:>12} | {:>12} | {:>12} | {:>10} | {:>8}",
+                    p.label,
+                    p.avg_prompt_tokens
+                        .map_or_else(|| "-".to_string(), |t| t.to_string()),
+                    fmt(p.avg_pp_tok_per_s, "", 2),
+                    fmt(p.total_tok_per_s, "", 2),
+                    fmt(p.avg_tok_per_s, "", 2),
+                    fmt(p.avg_ttft_s, "s", 2),
+                    if p.runs > 0 {
+                        format!("{:.2}s", p.wall_s)
+                    } else {
+                        "-".to_string()
+                    },
+                );
+            }
+        } else {
+            let header = format!(
+                " {:<10} | {:>10} | {:>12} | {:>12} | {:>10} | {:>10}",
+                "prompt len", "prompt tok", "pp tok/s", "gen tok/s", "avg TTFT", "avg tokens"
+            );
+            println!("{header}");
+            println!("{}", "-".repeat(header.len()));
+
+            for p in prompt_summaries {
+                println!(
+                    " {:<10} | {:>10} | {:>12} | {:>12} | {:>10} | {:>10}",
+                    p.label,
+                    p.avg_prompt_tokens
+                        .map_or_else(|| "-".to_string(), |t| t.to_string()),
+                    fmt(p.avg_pp_tok_per_s, "", 2),
+                    fmt(p.avg_tok_per_s, "", 2),
+                    fmt(p.avg_ttft_s, "s", 2),
+                    p.avg_tokens
+                        .map_or_else(|| "-".to_string(), |t| t.to_string()),
+                );
+            }
+        }
+
+        for p in prompt_summaries {
+            if let Some(note) = &p.note {
+                println!("note: prompt {} skipped/failed: {}", p.label, note);
+            }
+        }
     }
 
     let cold = groups
         .iter()
         .flat_map(|g| g.results.iter())
+        .chain(prompt_len_groups.iter().flat_map(|p| p.results.iter()))
         .any(|r| r.was_cold);
     if cold {
         if concurrency > 1 {
@@ -868,13 +1323,65 @@ fn summarize_groups(groups: &[GroupResult]) -> OverallSummary {
     }
 }
 
+fn summarize_prompt_lengths(groups: &[PromptLengthGroupResult]) -> Vec<PromptLengthSummary> {
+    groups
+        .iter()
+        .map(|g| {
+            let rates: Vec<f64> = g.results.iter().filter_map(|r| r.tok_per_s).collect();
+            let pp_rates: Vec<f64> = g.results.iter().filter_map(|r| r.prompt_tok_per_s).collect();
+            let ttfts: Vec<f64> = g.results.iter().filter_map(|r| r.ttft_s).collect();
+            let tokens: Vec<u64> = g.results.iter().map(result_tokens).collect();
+            let prompt_toks: Vec<u64> = g
+                .results
+                .iter()
+                .map(|r| r.prompt_tokens)
+                .filter(|&t| t > 0)
+                .collect();
+
+            let total_tokens: u64 = tokens.iter().sum();
+            let total_tok_per_s = if total_tokens > 0 && g.wall_s >= RATE_MIN_S {
+                Some(total_tokens as f64 / g.wall_s)
+            } else {
+                None
+            };
+            let avg_tokens = if tokens.is_empty() {
+                None
+            } else {
+                Some(total_tokens / tokens.len() as u64)
+            };
+            let avg_prompt_tokens = if prompt_toks.is_empty() {
+                None
+            } else {
+                Some(prompt_toks.iter().sum::<u64>() / prompt_toks.len() as u64)
+            };
+
+            PromptLengthSummary {
+                label: g.label.clone(),
+                target_tokens: g.target_tokens,
+                runs: g.results.len(),
+                wall_s: g.wall_s,
+                avg_prompt_tokens,
+                avg_pp_tok_per_s: mean(&pp_rates),
+                total_tokens,
+                total_tok_per_s,
+                avg_tok_per_s: mean(&rates),
+                avg_ttft_s: mean(&ttfts),
+                avg_tokens,
+                note: g.note.clone(),
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn sample_result(
         run: usize,
+        prompt_tok: u64,
         tok: u64,
+        pp_tok_per_s: Option<f64>,
         tok_per_s: Option<f64>,
         ttft_s: Option<f64>,
     ) -> StreamResult {
@@ -885,8 +1392,9 @@ mod tests {
                 gen_s: Some(1.0),
                 total_s: 1.1,
                 completion_tokens: tok,
-                prompt_tokens: 10,
+                prompt_tokens: prompt_tok,
                 chunks: tok,
+                prompt_tok_per_s: pp_tok_per_s,
                 tok_per_s,
                 rate_basis: Some("usage tokens".into()),
                 workload: None,
@@ -928,22 +1436,78 @@ mod tests {
     }
 
     #[test]
+    fn parse_and_resolve_prompt_lengths() {
+        let parsed = parse_prompt_lengths("16k, 64K, 128k").unwrap();
+        assert_eq!(
+            parsed,
+            vec![
+                PromptLengthSpec {
+                    label: "16k".into(),
+                    target_tokens: 16_000,
+                },
+                PromptLengthSpec {
+                    label: "64k".into(),
+                    target_tokens: 64_000,
+                },
+                PromptLengthSpec {
+                    label: "128k".into(),
+                    target_tokens: 128_000,
+                },
+            ]
+        );
+        assert!(parse_prompt_lengths("none").unwrap().is_empty());
+        assert!(parse_prompt_lengths("0k").is_err());
+
+        // Default includes 16k, 64k, 128k
+        let cli = Cli::try_parse_from(["llama-speed", "test", "m"]).unwrap();
+        let Cmd::Test(args) = cli.cmd else {
+            panic!("expected test command");
+        };
+        assert_eq!(resolve_prompt_lengths(&args).unwrap().len(), 3);
+
+        // Specific workload omits prompt lengths unless requested
+        let cli = Cli::try_parse_from(["llama-speed", "test", "m", "--workload", "prose"]).unwrap();
+        let Cmd::Test(args) = cli.cmd else {
+            panic!("expected test command");
+        };
+        assert!(resolve_prompt_lengths(&args).unwrap().is_empty());
+
+        // `--workload ctx` runs default prompt lengths only
+        let cli = Cli::try_parse_from(["llama-speed", "test", "m", "--workload", "ctx"]).unwrap();
+        let Cmd::Test(args) = cli.cmd else {
+            panic!("expected test command");
+        };
+        assert_eq!(resolve_prompt_lengths(&args).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn synthetic_prompt_scales_and_has_unique_prefix() {
+        let p16_a = build_prompt_of_length(16_000, "16k", 111);
+        let p16_b = build_prompt_of_length(16_000, "16k", 222);
+        let p64 = build_prompt_of_length(64_000, "64k", 333);
+
+        assert_ne!(&p16_a[..40], &p16_b[..40]);
+        assert!(p16_a.len() > 60_000 && p16_a.len() < 120_000);
+        assert!(p64.len() > p16_a.len() * 3);
+    }
+
+    #[test]
     fn summarize_groups_computes_aggregate_throughput() {
         let groups = vec![
             GroupResult {
                 name: "prose".into(),
                 wall_s: 2.0,
                 results: vec![
-                    sample_result(1, 200, Some(100.0), Some(0.1)),
-                    sample_result(2, 300, Some(150.0), Some(0.3)),
+                    sample_result(1, 50, 200, Some(500.0), Some(100.0), Some(0.1)),
+                    sample_result(2, 50, 300, Some(500.0), Some(150.0), Some(0.3)),
                 ],
             },
             GroupResult {
                 name: "code".into(),
                 wall_s: 3.0,
                 results: vec![
-                    sample_result(3, 500, Some(200.0), Some(0.2)),
-                    sample_result(4, 500, Some(250.0), Some(0.4)),
+                    sample_result(3, 50, 500, Some(500.0), Some(200.0), Some(0.2)),
+                    sample_result(4, 50, 500, Some(500.0), Some(250.0), Some(0.4)),
                 ],
             },
         ];
@@ -957,5 +1521,37 @@ mod tests {
         assert_eq!(summary.avg_tokens, Some(375));
         assert_eq!(summary.workloads.len(), 2);
         assert!((summary.workloads[0].total_tok_per_s.unwrap() - 250.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn summarize_prompt_lengths_tracks_pp_and_skips() {
+        let groups = vec![
+            PromptLengthGroupResult {
+                label: "16k".into(),
+                target_tokens: 16_000,
+                wall_s: 4.0,
+                results: vec![
+                    sample_result(1, 16_040, 256, Some(4000.0), Some(180.0), Some(4.0)),
+                    sample_result(2, 16_060, 256, Some(4200.0), Some(160.0), Some(3.8)),
+                ],
+                note: None,
+            },
+            PromptLengthGroupResult {
+                label: "128k".into(),
+                target_tokens: 128_000,
+                wall_s: 0.0,
+                results: vec![],
+                note: Some("exceeds model context length (65536)".into()),
+            },
+        ];
+
+        let summaries = summarize_prompt_lengths(&groups);
+        assert_eq!(summaries.len(), 2);
+        assert_eq!(summaries[0].avg_prompt_tokens, Some(16_050));
+        assert!((summaries[0].avg_pp_tok_per_s.unwrap() - 4100.0).abs() < 1e-9);
+        assert!((summaries[0].total_tok_per_s.unwrap() - 128.0).abs() < 1e-9);
+        assert!((summaries[0].avg_tok_per_s.unwrap() - 170.0).abs() < 1e-9);
+        assert!(summaries[1].avg_prompt_tokens.is_none());
+        assert!(summaries[1].note.is_some());
     }
 }
