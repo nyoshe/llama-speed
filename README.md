@@ -18,6 +18,12 @@ Defaults to dosei (`http://dosei:18020`); override with `--url` or
 # 3 runs, report average speed
 ./llama-speed test "Qwen4-35B-A3B KF4" --runs 3
 
+# 4 concurrent requests per workload (defaults --runs to 4)
+./llama-speed test "Qwen4-35B-A3B KF4" --concurrency 4
+
+# 12 runs per workload with 4 requests in flight at a time
+./llama-speed test "Qwen4-35B-A3B KF4" -c 4 --runs 12
+
 # skip reasoning tokens for raw generation speed (reasoning models)
 ./llama-speed test Edge0-145B --no-think
 
@@ -64,6 +70,8 @@ from each (`--runs N` gives N per preset). The scenario id is shown per run.
 |---------------|----------------------------------------------------------------|
 | TTFT          | time to first streamed token (includes model load when cold)   |
 | gen tok/s     | completion tokens / generation time (from SSE usage stats, or chunk count as fallback) |
+| total tok/s   | aggregate server throughput across concurrent runs (`total tokens / wall time`) |
+| wall          | wall-clock duration for a workload group (shown when `--concurrency > 1`) |
 | total         | full request duration                                          |
 
 
@@ -80,6 +88,10 @@ average:
  ALL        |       355.93 |      0.07s |       2026
 ```
 
+With `--concurrency > 1`, each workload runs up to `N` requests in flight
+and the table adds aggregate `total tok/s` and `wall` columns (and `--json`
+emits a summary object containing both per-workload aggregates and `runs`).
+
 A `tok/s` of `-` means the generation window was too short (<50 ms, e.g.
 tiny tool-call replies) to measure meaningfully; such runs still count
 for TTFT and token totals.
@@ -92,7 +104,8 @@ was unloaded and flags the cold start in the report.
 - `--prompt <TEXT>` — custom test prompt
 - `--max-tokens <N>` — completion length (default 256)
 - `--temperature <F>` — sampling temperature (default 0.7)
-- `--runs <N>` — runs per workload; each picks a random scenario
+- `--runs <N>` — runs per workload (defaults to `--concurrency`); each picks a random scenario
+- `-c`, `--concurrency <N>` — concurrent requests in flight per workload (default 1)
 - `--no-think` — disable thinking via `chat_template_kwargs` for reasoning models
 - `--timeout <S>` — per-request timeout in seconds (default 900)
 - `--json` — JSON output

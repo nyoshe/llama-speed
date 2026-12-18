@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
-use futures::StreamExt;
+use futures::stream::{self, StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 
 const DEFAULT_URL: &str = "http://dosei:18020";
@@ -53,9 +53,12 @@ struct TestArgs {
     /// Sampling temperature
     #[arg(long, default_value_t = 0.7)]
     temperature: f32,
-    /// Runs per workload; each run picks a random scenario from it
-    #[arg(long, default_value_t = 1)]
-    runs: u32,
+    /// Runs per workload (defaults to concurrency); each run picks a random scenario
+    #[arg(long)]
+    runs: Option<u32>,
+    /// Number of concurrent requests in flight per workload
+    #[arg(short = 'c', long, default_value_t = 1)]
+    concurrency: u32,
     /// Disable thinking/reasoning to measure raw generation speed
     #[arg(long)]
     no_think: bool,
@@ -302,6 +305,58 @@ impl Rng {
     }
 }
 
+fn resolve_run_counts(args: &TestArgs) -> (usize, usize) {
+    let concurrency = args.concurrency.max(1) as usize;
+    let runs_per = args
+        .runs
+        .map(|r| r.max(1) as usize)
+        .unwrap_or(concurrency);
+    (concurrency, runs_per)
+}
+
+struct GroupResult {
+    name: String,
+    wall_s: f64,
+    results: Vec<StreamResult>,
+}
+
+#[derive(Serialize)]
+struct GroupSummary {
+    workload: String,
+    runs: usize,
+    wall_s: f64,
+    total_tokens: u64,
+    total_tok_per_s: Option<f64>,
+    avg_tok_per_s: Option<f64>,
+    avg_ttft_s: Option<f64>,
+    avg_tokens: Option<u64>,
+}
+
+struct OverallSummary {
+    wall_s: f64,
+    total_tokens: u64,
+    total_tok_per_s: Option<f64>,
+    avg_tok_per_s: Option<f64>,
+    avg_ttft_s: Option<f64>,
+    avg_tokens: Option<u64>,
+    workloads: Vec<GroupSummary>,
+}
+
+#[derive(Serialize)]
+struct ConcurrencyReport<'a> {
+    model: &'a str,
+    concurrency: usize,
+    runs_per_workload: usize,
+    wall_s: f64,
+    total_tokens: u64,
+    total_tok_per_s: Option<f64>,
+    avg_tok_per_s: Option<f64>,
+    avg_ttft_s: Option<f64>,
+    avg_tokens: Option<u64>,
+    workloads: Vec<GroupSummary>,
+    runs: Vec<&'a RunMetrics>,
+}
+
 async fn cmd_test(client: &reqwest::Client, base: &str, args: TestArgs) -> Result<()> {
     // Pre-check model exists and note cold/warm state
     let models: ModelsResp = client
@@ -337,52 +392,125 @@ async fn cmd_test(client: &reqwest::Client, base: &str, args: TestArgs) -> Resul
     if groups.is_empty() {
         bail!("no workloads found");
     }
-    let runs_per = args.runs.max(1) as usize;
+    let (concurrency, runs_per) = resolve_run_counts(&args);
     let total = groups.len() * runs_per;
     let mut rng = Rng::new();
-    let mut results: Vec<StreamResult> = Vec::new();
+    let mut group_results: Vec<GroupResult> = Vec::with_capacity(groups.len());
     let mut cold = pre_status == "unloaded";
     let mut run_no = 0;
 
+    struct RunSpec<'a> {
+        run_no: usize,
+        workload_name: &'a str,
+        scenario: &'a Scenario,
+    }
+
     for group in &groups {
+        let mut specs: Vec<RunSpec<'_>> = Vec::with_capacity(runs_per);
         for _ in 0..runs_per {
             run_no += 1;
             let sc = &group.scenarios[rng.index(group.scenarios.len())];
-            if total > 1 {
-                eprintln!("[run {}/{}] {} -> {}", run_no, total, group.name, sc.id);
-            }
-            let mut sr = stream_chat(
-                client,
-                base,
-                &args,
-                &sc.prompt,
-                sc.output_budget.unwrap_or(args.max_tokens),
-                sc.tools.as_ref(),
+            specs.push(RunSpec {
                 run_no,
-            )
-            .await?;
-            sr.metrics.was_cold = cold && run_no == 1;
-            sr.metrics.workload = Some(group.name.clone());
-            sr.metrics.scenario = Some(sc.id.clone());
-            if let Some(err) = sr.error.as_deref() {
-                bail!("run {} failed: {}", run_no, err);
-            }
-            results.push(sr);
-            cold = false; // warm from here on
+                workload_name: &group.name,
+                scenario: sc,
+            });
         }
+
+        let group_cold = cold;
+        let args_ref = &args;
+        let group_start = Instant::now();
+        let mut results: Vec<StreamResult> = stream::iter(specs)
+            .map(|spec| async move {
+                if total > 1 {
+                    if concurrency > 1 {
+                        eprintln!(
+                            "[run {}/{}] {} -> {} (started)",
+                            spec.run_no, total, spec.workload_name, spec.scenario.id
+                        );
+                    } else {
+                        eprintln!(
+                            "[run {}/{}] {} -> {}",
+                            spec.run_no, total, spec.workload_name, spec.scenario.id
+                        );
+                    }
+                }
+                let mut sr = stream_chat(
+                    client,
+                    base,
+                    args_ref,
+                    &spec.scenario.prompt,
+                    spec.scenario.output_budget.unwrap_or(args_ref.max_tokens),
+                    spec.scenario.tools.as_ref(),
+                    spec.run_no,
+                )
+                .await?;
+                sr.metrics.was_cold = group_cold && spec.run_no <= concurrency;
+                sr.metrics.workload = Some(spec.workload_name.to_string());
+                sr.metrics.scenario = Some(spec.scenario.id.clone());
+                if let Some(err) = sr.error.as_deref() {
+                    bail!("run {} failed: {}", spec.run_no, err);
+                }
+                if concurrency > 1 && total > 1 {
+                    eprintln!(
+                        "[run {}/{}] {} -> {} (done in {:.2}s, {} tok/s)",
+                        spec.run_no,
+                        total,
+                        spec.workload_name,
+                        spec.scenario.id,
+                        sr.metrics.total_s,
+                        sr.metrics
+                            .tok_per_s
+                            .map_or_else(|| "-".to_string(), |v| format!("{v:.1}"))
+                    );
+                }
+                Ok::<StreamResult, anyhow::Error>(sr)
+            })
+            .buffer_unordered(concurrency)
+            .try_collect()
+            .await?;
+        let wall_s = group_start.elapsed().as_secs_f64();
+        results.sort_by_key(|r| r.metrics.run);
+
+        group_results.push(GroupResult {
+            name: group.name.clone(),
+            wall_s,
+            results,
+        });
+        cold = false; // warm from here on
     }
 
+    let summary = summarize_groups(&group_results);
+
     if args.json {
-        let out = if results.len() == 1 {
-            serde_json::to_value(&results[0].metrics)?
+        let all_runs: Vec<&RunMetrics> = group_results
+            .iter()
+            .flat_map(|g| g.results.iter().map(|r| &r.metrics))
+            .collect();
+        let out = if concurrency > 1 {
+            serde_json::to_value(ConcurrencyReport {
+                model: &args.model,
+                concurrency,
+                runs_per_workload: runs_per,
+                wall_s: summary.wall_s,
+                total_tokens: summary.total_tokens,
+                total_tok_per_s: summary.total_tok_per_s,
+                avg_tok_per_s: summary.avg_tok_per_s,
+                avg_ttft_s: summary.avg_ttft_s,
+                avg_tokens: summary.avg_tokens,
+                workloads: summary.workloads,
+                runs: all_runs,
+            })?
+        } else if all_runs.len() == 1 {
+            serde_json::to_value(all_runs[0])?
         } else {
-            serde_json::to_value(results.iter().map(|r| &r.metrics).collect::<Vec<_>>())?
+            serde_json::to_value(all_runs)?
         };
         println!("{}", serde_json::to_string_pretty(&out)?);
         return Ok(());
     }
 
-    report(base, &args, &results)
+    report(base, &args, concurrency, runs_per, &group_results, &summary)
 }
 
 /// Stream metrics with an extra error slot that is not serialized.
@@ -559,7 +687,14 @@ fn fmt(v: Option<f64>, suffix: &str, nd: usize) -> String {
     }
 }
 
-fn report(base: &str, args: &TestArgs, results: &[StreamResult]) -> Result<()> {
+fn report(
+    base: &str,
+    args: &TestArgs,
+    concurrency: usize,
+    runs_per: usize,
+    groups: &[GroupResult],
+    summary: &OverallSummary,
+) -> Result<()> {
     println!();
     println!("server:  {base}");
     println!("model:   {}", args.model);
@@ -567,66 +702,85 @@ fn report(base: &str, args: &TestArgs, results: &[StreamResult]) -> Result<()> {
         "prompt:  {} max tokens, temp {}",
         args.max_tokens, args.temperature
     );
+    if concurrency > 1 {
+        println!("workers: {concurrency} concurrent, {runs_per} runs/workload");
+    }
     println!();
 
-    // Per-workload averages, in first-seen order.
-    let mut order: Vec<&str> = Vec::new();
-    for r in results {
-        let name = r.workload.as_deref().unwrap_or("default");
-        if !order.contains(&name) {
-            order.push(name);
+    if concurrency > 1 {
+        let header = format!(
+            " {:<10} | {:>12} | {:>12} | {:>10} | {:>10} | {:>8}",
+            "workload", "total tok/s", "avg tok/s", "avg TTFT", "avg tokens", "wall"
+        );
+        println!("{header}");
+        println!("{}", "-".repeat(header.len()));
+
+        for w in &summary.workloads {
+            println!(
+                " {:<10} | {:>12} | {:>12} | {:>10} | {:>10} | {:>8}",
+                w.workload,
+                fmt(w.total_tok_per_s, "", 2),
+                fmt(w.avg_tok_per_s, "", 2),
+                fmt(w.avg_ttft_s, "s", 2),
+                w.avg_tokens
+                    .map_or_else(|| "-".to_string(), |t| t.to_string()),
+                format!("{:.2}s", w.wall_s),
+            );
         }
-    }
 
-    let header = format!(
-        " {:<10} | {:>12} | {:>10} | {:>10}",
-        "workload", "avg tok/s", "avg TTFT", "avg tokens"
-    );
-    println!("{header}");
-    println!("{}", "-".repeat(header.len()));
-
-    let mut all_rates: Vec<f64> = Vec::new();
-    let mut all_ttfts: Vec<f64> = Vec::new();
-    let mut all_tokens: Vec<u64> = Vec::new();
-
-    for name in &order {
-        let rows: Vec<&StreamResult> = results
-            .iter()
-            .filter(|r| r.workload.as_deref().unwrap_or("default") == *name)
-            .collect();
-        let (rate, ttft, tokens) =
-            aggregate(&rows, &mut all_rates, &mut all_ttfts, &mut all_tokens);
+        println!("{}", "-".repeat(header.len()));
         println!(
-            " {name:<10} | {:>12} | {:>10} | {:>10}",
-            match rate {
-                Some(v) => format!("{v:.2}"),
-                None => "-".to_string(),
-            },
-            fmt(ttft, "s", 2),
-            tokens.map_or_else(|| "-".to_string(), |t| t.to_string())
+            " {:<10} | {:>12} | {:>12} | {:>10} | {:>10} | {:>8}",
+            "ALL",
+            fmt(summary.total_tok_per_s, "", 2),
+            fmt(summary.avg_tok_per_s, "", 2),
+            fmt(summary.avg_ttft_s, "s", 2),
+            summary
+                .avg_tokens
+                .map_or_else(|| "-".to_string(), |t| t.to_string()),
+            format!("{:.2}s", summary.wall_s),
+        );
+    } else {
+        let header = format!(
+            " {:<10} | {:>12} | {:>10} | {:>10}",
+            "workload", "avg tok/s", "avg TTFT", "avg tokens"
+        );
+        println!("{header}");
+        println!("{}", "-".repeat(header.len()));
+
+        for w in &summary.workloads {
+            println!(
+                " {:<10} | {:>12} | {:>10} | {:>10}",
+                w.workload,
+                fmt(w.avg_tok_per_s, "", 2),
+                fmt(w.avg_ttft_s, "s", 2),
+                w.avg_tokens
+                    .map_or_else(|| "-".to_string(), |t| t.to_string()),
+            );
+        }
+
+        println!("{}", "-".repeat(header.len()));
+        println!(
+            " {:<10} | {:>12} | {:>10} | {:>10}",
+            "ALL",
+            fmt(summary.avg_tok_per_s, "", 2),
+            fmt(summary.avg_ttft_s, "s", 2),
+            summary
+                .avg_tokens
+                .map_or_else(|| "-".to_string(), |t| t.to_string()),
         );
     }
 
-    println!("{}", "-".repeat(header.len()));
-    let overall = mean(&all_rates);
-    println!(
-        " {:<10} | {:>12} | {:>10} | {:>10}",
-        "ALL",
-        match overall {
-            Some(v) => format!("{v:.2}"),
-            None => "-".to_string(),
-        },
-        fmt(mean(&all_ttfts), "s", 2),
-        if all_tokens.is_empty() {
-            "-".to_string()
-        } else {
-            (all_tokens.iter().sum::<u64>() / all_tokens.len() as u64).to_string()
-        }
-    );
-
-    let cold = results.iter().any(|r| r.was_cold);
+    let cold = groups
+        .iter()
+        .flat_map(|g| g.results.iter())
+        .any(|r| r.was_cold);
     if cold {
-        println!("\nnote: first run included model load (cold start)");
+        if concurrency > 1 {
+            println!("\nnote: first concurrent batch included model load (cold start)");
+        } else {
+            println!("\nnote: first run included model load (cold start)");
+        }
     }
     println!();
     Ok(())
@@ -640,36 +794,168 @@ fn mean(vals: &[f64]) -> Option<f64> {
     }
 }
 
-/// Average one group's rates/TTFT/tokens and fold them into the overall
-/// accumulators.
-fn aggregate(
-    rows: &[&StreamResult],
-    all_rates: &mut Vec<f64>,
-    all_ttfts: &mut Vec<f64>,
-    all_tokens: &mut Vec<u64>,
-) -> (Option<f64>, Option<f64>, Option<u64>) {
-    let rates: Vec<f64> = rows.iter().filter_map(|r| r.tok_per_s).collect();
-    let ttfts: Vec<f64> = rows.iter().filter_map(|r| r.ttft_s).collect();
-    let tokens: Vec<u64> = rows
-        .iter()
-        .map(|r| {
-            if r.completion_tokens > 0 {
-                r.completion_tokens
-            } else {
-                r.chunks
-            }
-        })
-        .collect();
-    all_rates.extend(rates.iter().copied());
-    all_ttfts.extend(ttfts.iter().copied());
-    all_tokens.extend(tokens.iter().copied());
-    (
-        mean(&rates),
-        mean(&ttfts),
-        if tokens.is_empty() {
+fn result_tokens(r: &StreamResult) -> u64 {
+    if r.completion_tokens > 0 {
+        r.completion_tokens
+    } else {
+        r.chunks
+    }
+}
+
+/// Compute per-workload and overall summary metrics, including aggregate
+/// server throughput across wall-clock time for concurrent runs.
+fn summarize_groups(groups: &[GroupResult]) -> OverallSummary {
+    let mut all_rates: Vec<f64> = Vec::new();
+    let mut all_ttfts: Vec<f64> = Vec::new();
+    let mut all_tokens: Vec<u64> = Vec::new();
+    let mut all_wall_s: f64 = 0.0;
+    let mut workloads: Vec<GroupSummary> = Vec::with_capacity(groups.len());
+
+    for g in groups {
+        let rates: Vec<f64> = g.results.iter().filter_map(|r| r.tok_per_s).collect();
+        let ttfts: Vec<f64> = g.results.iter().filter_map(|r| r.ttft_s).collect();
+        let tokens: Vec<u64> = g.results.iter().map(result_tokens).collect();
+
+        all_rates.extend(rates.iter().copied());
+        all_ttfts.extend(ttfts.iter().copied());
+        all_tokens.extend(tokens.iter().copied());
+        all_wall_s += g.wall_s;
+
+        let total_tokens: u64 = tokens.iter().sum();
+        let total_tok_per_s = if total_tokens > 0 && g.wall_s >= RATE_MIN_S {
+            Some(total_tokens as f64 / g.wall_s)
+        } else {
+            None
+        };
+        let avg_tokens = if tokens.is_empty() {
             None
         } else {
-            Some(tokens.iter().sum::<u64>() / tokens.len() as u64)
-        },
-    )
+            Some(total_tokens / tokens.len() as u64)
+        };
+
+        workloads.push(GroupSummary {
+            workload: g.name.clone(),
+            runs: g.results.len(),
+            wall_s: g.wall_s,
+            total_tokens,
+            total_tok_per_s,
+            avg_tok_per_s: mean(&rates),
+            avg_ttft_s: mean(&ttfts),
+            avg_tokens,
+        });
+    }
+
+    let total_tokens: u64 = all_tokens.iter().sum();
+    let total_tok_per_s = if total_tokens > 0 && all_wall_s >= RATE_MIN_S {
+        Some(total_tokens as f64 / all_wall_s)
+    } else {
+        None
+    };
+    let avg_tokens = if all_tokens.is_empty() {
+        None
+    } else {
+        Some(total_tokens / all_tokens.len() as u64)
+    };
+
+    OverallSummary {
+        wall_s: all_wall_s,
+        total_tokens,
+        total_tok_per_s,
+        avg_tok_per_s: mean(&all_rates),
+        avg_ttft_s: mean(&all_ttfts),
+        avg_tokens,
+        workloads,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_result(
+        run: usize,
+        tok: u64,
+        tok_per_s: Option<f64>,
+        ttft_s: Option<f64>,
+    ) -> StreamResult {
+        StreamResult {
+            metrics: RunMetrics {
+                run,
+                ttft_s,
+                gen_s: Some(1.0),
+                total_s: 1.1,
+                completion_tokens: tok,
+                prompt_tokens: 10,
+                chunks: tok,
+                tok_per_s,
+                rate_basis: Some("usage tokens".into()),
+                workload: None,
+                scenario: None,
+                was_cold: false,
+            },
+            error: None,
+        }
+    }
+
+    #[test]
+    fn cli_concurrency_defaults_runs() {
+        let cli = Cli::try_parse_from(["llama-speed", "test", "my-model", "-c", "4"]).unwrap();
+        let Cmd::Test(args) = cli.cmd else {
+            panic!("expected test command");
+        };
+        assert_eq!(resolve_run_counts(&args), (4, 4));
+
+        let cli = Cli::try_parse_from([
+            "llama-speed",
+            "test",
+            "my-model",
+            "--concurrency",
+            "4",
+            "--runs",
+            "10",
+        ])
+        .unwrap();
+        let Cmd::Test(args) = cli.cmd else {
+            panic!("expected test command");
+        };
+        assert_eq!(resolve_run_counts(&args), (4, 10));
+
+        let cli = Cli::try_parse_from(["llama-speed", "test", "my-model"]).unwrap();
+        let Cmd::Test(args) = cli.cmd else {
+            panic!("expected test command");
+        };
+        assert_eq!(resolve_run_counts(&args), (1, 1));
+    }
+
+    #[test]
+    fn summarize_groups_computes_aggregate_throughput() {
+        let groups = vec![
+            GroupResult {
+                name: "prose".into(),
+                wall_s: 2.0,
+                results: vec![
+                    sample_result(1, 200, Some(100.0), Some(0.1)),
+                    sample_result(2, 300, Some(150.0), Some(0.3)),
+                ],
+            },
+            GroupResult {
+                name: "code".into(),
+                wall_s: 3.0,
+                results: vec![
+                    sample_result(3, 500, Some(200.0), Some(0.2)),
+                    sample_result(4, 500, Some(250.0), Some(0.4)),
+                ],
+            },
+        ];
+
+        let summary = summarize_groups(&groups);
+        assert_eq!(summary.total_tokens, 1500);
+        assert!((summary.wall_s - 5.0).abs() < 1e-9);
+        assert!((summary.total_tok_per_s.unwrap() - 300.0).abs() < 1e-9);
+        assert!((summary.avg_tok_per_s.unwrap() - 175.0).abs() < 1e-9);
+        assert!((summary.avg_ttft_s.unwrap() - 0.25).abs() < 1e-9);
+        assert_eq!(summary.avg_tokens, Some(375));
+        assert_eq!(summary.workloads.len(), 2);
+        assert!((summary.workloads[0].total_tok_per_s.unwrap() - 250.0).abs() < 1e-9);
+    }
 }
