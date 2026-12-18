@@ -11,8 +11,8 @@ const DEFAULT_PROMPT_LENGTHS: &str = "16k,64k,128k";
 /// Minimum generation window for a tokens/sec figure; shorter bursts (e.g.
 /// tiny tool-call replies) are too noisy to divide by.
 const RATE_MIN_S: f64 = 0.05;
-/// Minimum TTFT window for prompt processing speed (tokens/sec).
-const PP_RATE_MIN_S: f64 = 0.001;
+/// Minimum TTFT window for prefill speed (tokens/sec).
+const PREFILL_RATE_MIN_S: f64 = 0.001;
 
 #[derive(Parser)]
 #[command(
@@ -113,7 +113,7 @@ struct RunMetrics {
     prompt_tokens: u64,
     chunks: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
-    prompt_tok_per_s: Option<f64>,
+    prefill_tok_per_s: Option<f64>,
     tok_per_s: Option<f64>,
     rate_basis: Option<String>,
     workload: Option<String>,
@@ -540,7 +540,7 @@ struct PromptLengthSummary {
     runs: usize,
     wall_s: f64,
     avg_prompt_tokens: Option<u64>,
-    avg_pp_tok_per_s: Option<f64>,
+    avg_prefill_tok_per_s: Option<f64>,
     total_tokens: u64,
     total_tok_per_s: Option<f64>,
     avg_tok_per_s: Option<f64>,
@@ -1026,8 +1026,8 @@ async fn stream_chat(
         _ => None,
     };
 
-    let prompt_tok_per_s = if prompt_tokens > 0 {
-        ttft.filter(|t| *t >= PP_RATE_MIN_S)
+    let prefill_tok_per_s = if prompt_tokens > 0 {
+        ttft.filter(|t| *t >= PREFILL_RATE_MIN_S)
             .map(|t| prompt_tokens as f64 / t)
     } else {
         None
@@ -1061,7 +1061,7 @@ async fn stream_chat(
             completion_tokens,
             prompt_tokens,
             chunks,
-            prompt_tok_per_s,
+            prefill_tok_per_s,
             tok_per_s,
             rate_basis,
             workload: None,
@@ -1172,19 +1172,25 @@ fn report(
         println!();
         if concurrency > 1 {
             let header = format!(
-                " {:<10} | {:>10} | {:>12} | {:>12} | {:>12} | {:>10} | {:>8}",
-                "prompt len", "prompt tok", "pp tok/s", "total tok/s", "gen tok/s", "avg TTFT", "wall"
+                " {:<10} | {:>10} | {:>13} | {:>12} | {:>12} | {:>10} | {:>8}",
+                "prompt len",
+                "prompt tok",
+                "prefill tok/s",
+                "total tok/s",
+                "gen tok/s",
+                "avg TTFT",
+                "wall"
             );
             println!("{header}");
             println!("{}", "-".repeat(header.len()));
 
             for p in prompt_summaries {
                 println!(
-                    " {:<10} | {:>10} | {:>12} | {:>12} | {:>12} | {:>10} | {:>8}",
+                    " {:<10} | {:>10} | {:>13} | {:>12} | {:>12} | {:>10} | {:>8}",
                     p.label,
                     p.avg_prompt_tokens
                         .map_or_else(|| "-".to_string(), |t| t.to_string()),
-                    fmt(p.avg_pp_tok_per_s, "", 2),
+                    fmt(p.avg_prefill_tok_per_s, "", 2),
                     fmt(p.total_tok_per_s, "", 2),
                     fmt(p.avg_tok_per_s, "", 2),
                     fmt(p.avg_ttft_s, "s", 2),
@@ -1197,19 +1203,19 @@ fn report(
             }
         } else {
             let header = format!(
-                " {:<10} | {:>10} | {:>12} | {:>12} | {:>10} | {:>10}",
-                "prompt len", "prompt tok", "pp tok/s", "gen tok/s", "avg TTFT", "avg tokens"
+                " {:<10} | {:>10} | {:>13} | {:>12} | {:>10} | {:>10}",
+                "prompt len", "prompt tok", "prefill tok/s", "gen tok/s", "avg TTFT", "avg tokens"
             );
             println!("{header}");
             println!("{}", "-".repeat(header.len()));
 
             for p in prompt_summaries {
                 println!(
-                    " {:<10} | {:>10} | {:>12} | {:>12} | {:>10} | {:>10}",
+                    " {:<10} | {:>10} | {:>13} | {:>12} | {:>10} | {:>10}",
                     p.label,
                     p.avg_prompt_tokens
                         .map_or_else(|| "-".to_string(), |t| t.to_string()),
-                    fmt(p.avg_pp_tok_per_s, "", 2),
+                    fmt(p.avg_prefill_tok_per_s, "", 2),
                     fmt(p.avg_tok_per_s, "", 2),
                     fmt(p.avg_ttft_s, "s", 2),
                     p.avg_tokens
@@ -1328,7 +1334,8 @@ fn summarize_prompt_lengths(groups: &[PromptLengthGroupResult]) -> Vec<PromptLen
         .iter()
         .map(|g| {
             let rates: Vec<f64> = g.results.iter().filter_map(|r| r.tok_per_s).collect();
-            let pp_rates: Vec<f64> = g.results.iter().filter_map(|r| r.prompt_tok_per_s).collect();
+            let prefill_rates: Vec<f64> =
+                g.results.iter().filter_map(|r| r.prefill_tok_per_s).collect();
             let ttfts: Vec<f64> = g.results.iter().filter_map(|r| r.ttft_s).collect();
             let tokens: Vec<u64> = g.results.iter().map(result_tokens).collect();
             let prompt_toks: Vec<u64> = g
@@ -1361,7 +1368,7 @@ fn summarize_prompt_lengths(groups: &[PromptLengthGroupResult]) -> Vec<PromptLen
                 runs: g.results.len(),
                 wall_s: g.wall_s,
                 avg_prompt_tokens,
-                avg_pp_tok_per_s: mean(&pp_rates),
+                avg_prefill_tok_per_s: mean(&prefill_rates),
                 total_tokens,
                 total_tok_per_s,
                 avg_tok_per_s: mean(&rates),
@@ -1381,7 +1388,7 @@ mod tests {
         run: usize,
         prompt_tok: u64,
         tok: u64,
-        pp_tok_per_s: Option<f64>,
+        prefill_tok_per_s: Option<f64>,
         tok_per_s: Option<f64>,
         ttft_s: Option<f64>,
     ) -> StreamResult {
@@ -1394,7 +1401,7 @@ mod tests {
                 completion_tokens: tok,
                 prompt_tokens: prompt_tok,
                 chunks: tok,
-                prompt_tok_per_s: pp_tok_per_s,
+                prefill_tok_per_s,
                 tok_per_s,
                 rate_basis: Some("usage tokens".into()),
                 workload: None,
@@ -1524,7 +1531,7 @@ mod tests {
     }
 
     #[test]
-    fn summarize_prompt_lengths_tracks_pp_and_skips() {
+    fn summarize_prompt_lengths_tracks_prefill_and_skips() {
         let groups = vec![
             PromptLengthGroupResult {
                 label: "16k".into(),
@@ -1548,7 +1555,7 @@ mod tests {
         let summaries = summarize_prompt_lengths(&groups);
         assert_eq!(summaries.len(), 2);
         assert_eq!(summaries[0].avg_prompt_tokens, Some(16_050));
-        assert!((summaries[0].avg_pp_tok_per_s.unwrap() - 4100.0).abs() < 1e-9);
+        assert!((summaries[0].avg_prefill_tok_per_s.unwrap() - 4100.0).abs() < 1e-9);
         assert!((summaries[0].total_tok_per_s.unwrap() - 128.0).abs() < 1e-9);
         assert!((summaries[0].avg_tok_per_s.unwrap() - 170.0).abs() < 1e-9);
         assert!(summaries[1].avg_prompt_tokens.is_none());
