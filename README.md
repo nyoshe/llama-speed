@@ -89,13 +89,13 @@ to avoid false KV prefix cache hits; lengths exceeding the model's reported
 `context_length` are skipped automatically):
 
 ```
- workload   |    avg tok/s |   avg TTFT | avg tokens
-----------------------------------------------------
- agentic    |       388.95 |      0.10s |         82
- prose      |       284.83 |      0.04s |       1405
- code       |       394.00 |      0.08s |       4591
-----------------------------------------------------
- ALL        |       355.93 |      0.07s |       2026
+ workload   | prefill tok/s |    avg tok/s |   avg TTFT | avg tokens
+--------------------------------------------------------------------
+ agentic    |       2840.50 |       257.52 |      0.15s |        960
+ prose      |        980.25 |       209.48 |      0.14s |       4096
+ code       |       1420.10 |       312.90 |      0.15s |       5821
+--------------------------------------------------------------------
+ ALL        |       1746.95 |       259.97 |      0.15s |       3625
 
  prompt len | prefill tok/s |    gen tok/s |   avg TTFT | avg tokens
 --------------------------------------------------------------------

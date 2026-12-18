@@ -537,6 +537,7 @@ struct GroupSummary {
     workload: String,
     runs: usize,
     wall_s: f64,
+    avg_prefill_tok_per_s: Option<f64>,
     total_tokens: u64,
     total_tok_per_s: Option<f64>,
     avg_tok_per_s: Option<f64>,
@@ -562,6 +563,7 @@ struct PromptLengthSummary {
 
 struct OverallSummary {
     wall_s: f64,
+    avg_prefill_tok_per_s: Option<f64>,
     total_tokens: u64,
     total_tok_per_s: Option<f64>,
     avg_tok_per_s: Option<f64>,
@@ -577,6 +579,8 @@ struct BenchmarkReport<'a> {
     runs_per_workload: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     wall_s: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    avg_prefill_tok_per_s: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     total_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -882,6 +886,11 @@ async fn cmd_test(client: &reqwest::Client, base: &str, args: TestArgs) -> Resul
                 concurrency,
                 runs_per_workload: runs_per,
                 wall_s: has_workloads.then_some(summary.wall_s),
+                avg_prefill_tok_per_s: if has_workloads {
+                    summary.avg_prefill_tok_per_s
+                } else {
+                    None
+                },
                 total_tokens: has_workloads.then_some(summary.total_tokens),
                 total_tok_per_s: if has_workloads {
                     summary.total_tok_per_s
@@ -1449,16 +1458,23 @@ fn report(
         println!();
         if concurrency > 1 {
             let header = format!(
-                " {:<10} | {:>12} | {:>12} | {:>10} | {:>10} | {:>8}",
-                "workload", "total tok/s", "avg tok/s", "avg TTFT", "avg tokens", "wall"
+                " {:<10} | {:>13} | {:>12} | {:>12} | {:>10} | {:>10} | {:>8}",
+                "workload",
+                "prefill tok/s",
+                "total tok/s",
+                "avg tok/s",
+                "avg TTFT",
+                "avg tokens",
+                "wall"
             );
             println!("{header}");
             println!("{}", "-".repeat(header.len()));
 
             for w in &summary.workloads {
                 println!(
-                    " {:<10} | {:>12} | {:>12} | {:>10} | {:>10} | {:>8}",
+                    " {:<10} | {:>13} | {:>12} | {:>12} | {:>10} | {:>10} | {:>8}",
                     w.workload,
+                    fmt(w.avg_prefill_tok_per_s, "", 2),
                     fmt(w.total_tok_per_s, "", 2),
                     fmt(w.avg_tok_per_s, "", 2),
                     fmt(w.avg_ttft_s, "s", 2),
@@ -1470,8 +1486,9 @@ fn report(
 
             println!("{}", "-".repeat(header.len()));
             println!(
-                " {:<10} | {:>12} | {:>12} | {:>10} | {:>10} | {:>8}",
+                " {:<10} | {:>13} | {:>12} | {:>12} | {:>10} | {:>10} | {:>8}",
                 "ALL",
+                fmt(summary.avg_prefill_tok_per_s, "", 2),
                 fmt(summary.total_tok_per_s, "", 2),
                 fmt(summary.avg_tok_per_s, "", 2),
                 fmt(summary.avg_ttft_s, "s", 2),
@@ -1482,16 +1499,17 @@ fn report(
             );
         } else {
             let header = format!(
-                " {:<10} | {:>12} | {:>10} | {:>10}",
-                "workload", "avg tok/s", "avg TTFT", "avg tokens"
+                " {:<10} | {:>13} | {:>12} | {:>10} | {:>10}",
+                "workload", "prefill tok/s", "avg tok/s", "avg TTFT", "avg tokens"
             );
             println!("{header}");
             println!("{}", "-".repeat(header.len()));
 
             for w in &summary.workloads {
                 println!(
-                    " {:<10} | {:>12} | {:>10} | {:>10}",
+                    " {:<10} | {:>13} | {:>12} | {:>10} | {:>10}",
                     w.workload,
+                    fmt(w.avg_prefill_tok_per_s, "", 2),
                     fmt(w.avg_tok_per_s, "", 2),
                     fmt(w.avg_ttft_s, "s", 2),
                     w.avg_tokens
@@ -1501,8 +1519,9 @@ fn report(
 
             println!("{}", "-".repeat(header.len()));
             println!(
-                " {:<10} | {:>12} | {:>10} | {:>10}",
+                " {:<10} | {:>13} | {:>12} | {:>10} | {:>10}",
                 "ALL",
+                fmt(summary.avg_prefill_tok_per_s, "", 2),
                 fmt(summary.avg_tok_per_s, "", 2),
                 fmt(summary.avg_ttft_s, "s", 2),
                 summary
@@ -1601,6 +1620,7 @@ fn result_tokens(r: &StreamResult) -> u64 {
 /// server throughput across wall-clock time for concurrent runs.
 fn summarize_groups(groups: &[GroupResult]) -> OverallSummary {
     let mut all_rates: Vec<f64> = Vec::new();
+    let mut all_prefill_rates: Vec<f64> = Vec::new();
     let mut all_ttfts: Vec<f64> = Vec::new();
     let mut all_tokens: Vec<u64> = Vec::new();
     let mut all_wall_s: f64 = 0.0;
@@ -1608,10 +1628,16 @@ fn summarize_groups(groups: &[GroupResult]) -> OverallSummary {
 
     for g in groups {
         let rates: Vec<f64> = g.results.iter().filter_map(|r| r.tok_per_s).collect();
+        let prefill_rates: Vec<f64> = g
+            .results
+            .iter()
+            .filter_map(|r| r.prefill_tok_per_s)
+            .collect();
         let ttfts: Vec<f64> = g.results.iter().filter_map(|r| r.ttft_s).collect();
         let tokens: Vec<u64> = g.results.iter().map(result_tokens).collect();
 
         all_rates.extend(rates.iter().copied());
+        all_prefill_rates.extend(prefill_rates.iter().copied());
         all_ttfts.extend(ttfts.iter().copied());
         all_tokens.extend(tokens.iter().copied());
         all_wall_s += g.wall_s;
@@ -1632,6 +1658,7 @@ fn summarize_groups(groups: &[GroupResult]) -> OverallSummary {
             workload: g.name.clone(),
             runs: g.results.len(),
             wall_s: g.wall_s,
+            avg_prefill_tok_per_s: mean(&prefill_rates),
             total_tokens,
             total_tok_per_s,
             avg_tok_per_s: mean(&rates),
@@ -1654,6 +1681,7 @@ fn summarize_groups(groups: &[GroupResult]) -> OverallSummary {
 
     OverallSummary {
         wall_s: all_wall_s,
+        avg_prefill_tok_per_s: mean(&all_prefill_rates),
         total_tokens,
         total_tok_per_s,
         avg_tok_per_s: mean(&all_rates),
@@ -1847,6 +1875,7 @@ mod tests {
         let summary = summarize_groups(&groups);
         assert_eq!(summary.total_tokens, 1500);
         assert!((summary.wall_s - 5.0).abs() < 1e-9);
+        assert!((summary.avg_prefill_tok_per_s.unwrap() - 500.0).abs() < 1e-9);
         assert!((summary.total_tok_per_s.unwrap() - 300.0).abs() < 1e-9);
         assert!((summary.avg_tok_per_s.unwrap() - 175.0).abs() < 1e-9);
         assert!((summary.avg_ttft_s.unwrap() - 0.25).abs() < 1e-9);
