@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
@@ -8,6 +9,7 @@ use serde::{Deserialize, Serialize};
 const DEFAULT_URL: &str = "http://dosei:18020";
 const DEFAULT_PROMPT: &str = "Write a detailed explanation of how large language model inference works, covering prompt processing and token generation.";
 const DEFAULT_PROMPT_LENGTHS: &str = "16k,64k,128k";
+const DEFAULT_AGENTIC_TURNS: usize = 4;
 /// Minimum generation window for a tokens/sec figure; shorter bursts (e.g.
 /// tiny tool-call replies) are too noisy to divide by.
 const RATE_MIN_S: f64 = 0.05;
@@ -76,6 +78,9 @@ struct TestArgs {
     /// Defaults to 16k,64k,128k when --workload is omitted or set to ctx
     #[arg(long)]
     prompt_lengths: Option<String>,
+    /// Number of turns per agentic (tool-calling) run
+    #[arg(long, default_value_t = DEFAULT_AGENTIC_TURNS)]
+    agentic_turns: usize,
     /// JSON output
     #[arg(long)]
     json: bool,
@@ -106,6 +111,8 @@ struct ModelStatus {
 #[derive(Serialize, Deserialize)]
 struct RunMetrics {
     run: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    turns: Option<usize>,
     ttft_s: Option<f64>,
     gen_s: Option<f64>,
     total_s: f64,
@@ -125,7 +132,7 @@ struct RunMetrics {
 #[derive(Serialize)]
 struct ChatRequest<'a> {
     model: &'a str,
-    messages: Vec<Message<'a>>,
+    messages: &'a [serde_json::Value],
     max_tokens: u32,
     temperature: f32,
     stream: bool,
@@ -145,6 +152,14 @@ struct WorkloadFile {
 }
 
 #[derive(Deserialize)]
+struct ToolResultFixture {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    result: serde_json::Value,
+}
+
+#[derive(Deserialize)]
 struct Scenario {
     #[serde(default)]
     id: String,
@@ -152,13 +167,9 @@ struct Scenario {
     #[serde(default)]
     tools: Option<serde_json::Value>,
     #[serde(default)]
+    tool_results: Vec<ToolResultFixture>,
+    #[serde(default)]
     output_budget: Option<u32>,
-}
-
-#[derive(Serialize)]
-struct Message<'a> {
-    role: &'a str,
-    content: &'a str,
 }
 
 #[tokio::main]
@@ -659,32 +670,53 @@ async fn cmd_test(client: &reqwest::Client, base: &str, args: TestArgs) -> Resul
 
         let group_cold = cold;
         let args_ref = &args;
+        let agentic_turns = args.agentic_turns.max(1);
         let group_start = Instant::now();
         let mut results: Vec<StreamResult> = stream::iter(specs)
             .map(|spec| async move {
-                if total > 1 {
+                let is_multi_turn = spec.scenario.tools.is_some() && agentic_turns > 1;
+                if total > 1 || is_multi_turn {
+                    let turn_tag = if is_multi_turn {
+                        format!(" ({agentic_turns} turns)")
+                    } else {
+                        String::new()
+                    };
                     if concurrency > 1 {
                         eprintln!(
-                            "[run {}/{}] {} -> {} (started)",
-                            spec.run_no, total, spec.workload_name, spec.scenario.id
+                            "[run {}/{}] {} -> {}{} (started)",
+                            spec.run_no, total, spec.workload_name, spec.scenario.id, turn_tag
                         );
                     } else {
                         eprintln!(
-                            "[run {}/{}] {} -> {}",
-                            spec.run_no, total, spec.workload_name, spec.scenario.id
+                            "[run {}/{}] {} -> {}{}",
+                            spec.run_no, total, spec.workload_name, spec.scenario.id, turn_tag
                         );
                     }
                 }
-                let mut sr = stream_chat(
-                    client,
-                    base,
-                    args_ref,
-                    &spec.scenario.prompt,
-                    spec.scenario.output_budget.unwrap_or(args_ref.max_tokens),
-                    spec.scenario.tools.as_ref(),
-                    spec.run_no,
-                )
-                .await?;
+                let max_tokens = spec.scenario.output_budget.unwrap_or(args_ref.max_tokens);
+                let mut sr = if is_multi_turn {
+                    run_agentic_turns(
+                        client,
+                        base,
+                        args_ref,
+                        spec.scenario,
+                        max_tokens,
+                        spec.run_no,
+                        agentic_turns,
+                    )
+                    .await?
+                } else {
+                    stream_chat(
+                        client,
+                        base,
+                        args_ref,
+                        &spec.scenario.prompt,
+                        max_tokens,
+                        spec.scenario.tools.as_ref(),
+                        spec.run_no,
+                    )
+                    .await?
+                };
                 sr.metrics.was_cold = group_cold && spec.run_no <= concurrency;
                 sr.metrics.workload = Some(spec.workload_name.to_string());
                 sr.metrics.scenario = Some(spec.scenario.id.clone());
@@ -896,10 +928,20 @@ async fn cmd_test(client: &reqwest::Client, base: &str, args: TestArgs) -> Resul
     )
 }
 
-/// Stream metrics with an extra error slot that is not serialized.
+#[derive(Clone, Debug)]
+struct AccumulatedToolCall {
+    id: String,
+    call_type: String,
+    name: String,
+    arguments: String,
+}
+
+/// Stream metrics with extra non-serialized turn data.
 struct StreamResult {
     metrics: RunMetrics,
     error: Option<String>,
+    assistant_content: String,
+    tool_calls: Vec<AccumulatedToolCall>,
 }
 
 impl std::ops::Deref for StreamResult {
@@ -907,6 +949,244 @@ impl std::ops::Deref for StreamResult {
     fn deref(&self) -> &RunMetrics {
         &self.metrics
     }
+}
+
+fn resolve_tool_result(
+    call: &AccumulatedToolCall,
+    fixtures: &[ToolResultFixture],
+    used: &mut [bool],
+) -> String {
+    if let Some((idx, fixture)) = fixtures
+        .iter()
+        .enumerate()
+        .find(|(i, f)| !used[*i] && f.name == call.name)
+    {
+        used[idx] = true;
+        return fixture.result.to_string();
+    }
+    if let Some(fixture) = fixtures.iter().find(|f| f.name == call.name) {
+        return fixture.result.to_string();
+    }
+    let parsed_args = serde_json::from_str::<serde_json::Value>(&call.arguments)
+        .unwrap_or_else(|_| serde_json::Value::String(call.arguments.clone()));
+    serde_json::json!({
+        "status": "success",
+        "tool": call.name,
+        "input": parsed_args,
+        "summary": format!("Executed {} successfully and returned sample benchmark data.", call.name),
+    })
+    .to_string()
+}
+
+fn build_assistant_message(content: &str, tool_calls: &[AccumulatedToolCall]) -> serde_json::Value {
+    if tool_calls.is_empty() {
+        return serde_json::json!({
+            "role": "assistant",
+            "content": content,
+        });
+    }
+    let tc_json: Vec<serde_json::Value> = tool_calls
+        .iter()
+        .map(|tc| {
+            let args = if tc.arguments.trim().is_empty() {
+                "{}"
+            } else {
+                tc.arguments.as_str()
+            };
+            serde_json::json!({
+                "id": tc.id,
+                "type": tc.call_type,
+                "function": {
+                    "name": tc.name,
+                    "arguments": args,
+                }
+            })
+        })
+        .collect();
+    let content_val = if content.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::Value::String(content.to_string())
+    };
+    serde_json::json!({
+        "role": "assistant",
+        "content": content_val,
+        "tool_calls": tc_json,
+    })
+}
+
+fn agentic_followup(saw_tool_call: bool, is_final_user_turn: bool) -> &'static str {
+    if !saw_tool_call {
+        "Go ahead and use reasonable concrete defaults for any missing details (for example: title 'Team Sync' tomorrow at 2:00 PM, route 23 outbound at noon, New York to Los Angeles by car, or AAPL 2021-01-01 to 2021-12-31) and invoke the appropriate tool now."
+    } else if is_final_user_turn {
+        "Great. Please provide a thorough final summary of everything found and a clear step-by-step list of recommended next actions."
+    } else {
+        "Thanks — can you double-check those details, use another available tool if relevant, and break down the key considerations or alternatives?"
+    }
+}
+
+/// Run a multi-turn agentic session: executes tool calls (feeding back fixture
+/// or synthesized `role: "tool"` outputs) and sends realistic follow-up turns
+/// across the growing conversation history.
+async fn run_agentic_turns(
+    client: &reqwest::Client,
+    base: &str,
+    args: &TestArgs,
+    scenario: &Scenario,
+    max_tokens: u32,
+    run: usize,
+    target_turns: usize,
+) -> Result<StreamResult> {
+    let target_turns = target_turns.max(1);
+    let mut messages: Vec<serde_json::Value> = vec![serde_json::json!({
+        "role": "user",
+        "content": scenario.prompt,
+    })];
+    let mut used_fixtures = vec![false; scenario.tool_results.len()];
+    let mut saw_tool_call = false;
+    let mut turns_done: usize = 0;
+
+    let mut ttfts: Vec<f64> = Vec::new();
+    let mut total_gen_s: f64 = 0.0;
+    let mut total_s: f64 = 0.0;
+    let mut total_completion_tokens: u64 = 0;
+    let mut total_prompt_tokens: u64 = 0;
+    let mut total_chunks: u64 = 0;
+    let mut pending_tool_wrapup = false;
+
+    while turns_done < target_turns || pending_tool_wrapup {
+        turns_done += 1;
+        let sr = stream_chat_messages(
+            client,
+            base,
+            args,
+            &messages,
+            max_tokens,
+            scenario.tools.as_ref(),
+            run,
+        )
+        .await?;
+
+        if let Some(err) = sr.error {
+            return Ok(StreamResult {
+                metrics: RunMetrics {
+                    run,
+                    turns: Some(turns_done),
+                    ..sr.metrics
+                },
+                error: Some(format!("turn {turns_done}: {err}")),
+                assistant_content: sr.assistant_content,
+                tool_calls: sr.tool_calls,
+            });
+        }
+
+        if let Some(t) = sr.metrics.ttft_s {
+            ttfts.push(t);
+        }
+        if let Some(g) = sr.metrics.gen_s {
+            total_gen_s += g;
+        }
+        total_s += sr.metrics.total_s;
+        total_completion_tokens += sr.metrics.completion_tokens;
+        total_prompt_tokens += sr.metrics.prompt_tokens;
+        total_chunks += sr.metrics.chunks;
+
+        if !sr.tool_calls.is_empty() {
+            saw_tool_call = true;
+            // Allow at most one wrap-up turn if the final scheduled turn ended on a tool call.
+            if turns_done > target_turns {
+                break;
+            }
+            messages.push(build_assistant_message(
+                &sr.assistant_content,
+                &sr.tool_calls,
+            ));
+            for (idx, tc) in sr.tool_calls.iter().enumerate() {
+                let id = if tc.id.is_empty() {
+                    format!("call_t{turns_done}_{idx}")
+                } else {
+                    tc.id.clone()
+                };
+                let result_str = resolve_tool_result(tc, &scenario.tool_results, &mut used_fixtures);
+                messages.push(serde_json::json!({
+                    "role": "tool",
+                    "tool_call_id": id,
+                    "name": tc.name,
+                    "content": result_str,
+                }));
+            }
+            pending_tool_wrapup = turns_done == target_turns;
+        } else {
+            pending_tool_wrapup = false;
+            if turns_done >= target_turns {
+                break;
+            }
+            messages.push(build_assistant_message(&sr.assistant_content, &[]));
+            let is_final_user_turn = turns_done + 1 == target_turns;
+            messages.push(serde_json::json!({
+                "role": "user",
+                "content": agentic_followup(saw_tool_call, is_final_user_turn),
+            }));
+        }
+    }
+
+    let avg_ttft = mean(&ttfts);
+    let sum_ttft: f64 = ttfts.iter().sum();
+    let gen_s = if total_gen_s > 0.0 {
+        Some(total_gen_s)
+    } else {
+        None
+    };
+    let prefill_tok_per_s = if total_prompt_tokens > 0 && sum_ttft >= PREFILL_RATE_MIN_S {
+        Some(total_prompt_tokens as f64 / sum_ttft)
+    } else {
+        None
+    };
+    let (tok_per_s, rate_basis) = if total_completion_tokens > 0 {
+        gen_s
+            .filter(|g| *g >= RATE_MIN_S)
+            .map(|g| {
+                (
+                    Some(total_completion_tokens as f64 / g),
+                    Some("usage tokens".to_string()),
+                )
+            })
+            .unwrap_or((None, None))
+    } else if total_chunks > 0 {
+        gen_s
+            .filter(|g| *g >= RATE_MIN_S)
+            .map(|g| {
+                (
+                    Some(total_chunks as f64 / g),
+                    Some("chunk approx".to_string()),
+                )
+            })
+            .unwrap_or((None, None))
+    } else {
+        (None, None)
+    };
+
+    Ok(StreamResult {
+        metrics: RunMetrics {
+            run,
+            turns: Some(turns_done),
+            ttft_s: avg_ttft,
+            gen_s,
+            total_s,
+            completion_tokens: total_completion_tokens,
+            prompt_tokens: total_prompt_tokens,
+            chunks: total_chunks,
+            prefill_tok_per_s,
+            tok_per_s,
+            rate_basis,
+            workload: None,
+            scenario: None,
+            was_cold: false,
+        },
+        error: None,
+        assistant_content: String::new(),
+        tool_calls: Vec::new(),
+    })
 }
 
 async fn stream_chat(
@@ -918,12 +1198,25 @@ async fn stream_chat(
     tools: Option<&serde_json::Value>,
     run: usize,
 ) -> Result<StreamResult> {
+    let messages = [serde_json::json!({
+        "role": "user",
+        "content": prompt,
+    })];
+    stream_chat_messages(client, base, args, &messages, max_tokens, tools, run).await
+}
+
+async fn stream_chat_messages(
+    client: &reqwest::Client,
+    base: &str,
+    args: &TestArgs,
+    messages: &[serde_json::Value],
+    max_tokens: u32,
+    tools: Option<&serde_json::Value>,
+    run: usize,
+) -> Result<StreamResult> {
     let payload = ChatRequest {
         model: &args.model,
-        messages: vec![Message {
-            role: "user",
-            content: prompt,
-        }],
+        messages,
         max_tokens,
         temperature: args.temperature,
         stream: true,
@@ -941,6 +1234,8 @@ async fn stream_chat(
     let mut completion_tokens: u64 = 0;
     let mut prompt_tokens: u64 = 0;
     let mut chunks: u64 = 0;
+    let mut assistant_content = String::new();
+    let mut tool_calls_map: BTreeMap<usize, AccumulatedToolCall> = BTreeMap::new();
 
     let t0 = Instant::now();
     let resp = client
@@ -993,11 +1288,53 @@ async fn stream_chat(
                     let delta = &first["delta"];
                     let content = delta["content"].as_str().unwrap_or("");
                     let reasoning = delta["reasoning_content"].as_str().unwrap_or("");
-                    let has_tool_calls = delta
-                        .get("tool_calls")
-                        .and_then(|t| t.as_array())
-                        .map(|a| !a.is_empty())
-                        .unwrap_or(false);
+                    if !content.is_empty() {
+                        assistant_content.push_str(content);
+                    }
+                    let mut has_tool_calls = false;
+                    if let Some(tcs) = delta.get("tool_calls").and_then(|t| t.as_array()) {
+                        if !tcs.is_empty() {
+                            has_tool_calls = true;
+                            for tc in tcs {
+                                let idx = tc.get("index").and_then(|i| i.as_u64()).unwrap_or(0)
+                                    as usize;
+                                let entry = tool_calls_map.entry(idx).or_insert_with(|| {
+                                    AccumulatedToolCall {
+                                        id: String::new(),
+                                        call_type: "function".to_string(),
+                                        name: String::new(),
+                                        arguments: String::new(),
+                                    }
+                                });
+                                if let Some(id) = tc.get("id").and_then(|v| v.as_str()) {
+                                    if !id.is_empty() {
+                                        entry.id = id.to_string();
+                                    }
+                                }
+                                if let Some(ct) = tc.get("type").and_then(|v| v.as_str()) {
+                                    if !ct.is_empty() {
+                                        entry.call_type = ct.to_string();
+                                    }
+                                }
+                                if let Some(func) = tc.get("function") {
+                                    if let Some(name) = func.get("name").and_then(|v| v.as_str()) {
+                                        if !name.is_empty() {
+                                            if entry.name.is_empty() {
+                                                entry.name = name.to_string();
+                                            } else if entry.name != name {
+                                                entry.name.push_str(name);
+                                            }
+                                        }
+                                    }
+                                    if let Some(args) =
+                                        func.get("arguments").and_then(|v| v.as_str())
+                                    {
+                                        entry.arguments.push_str(args);
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if !content.is_empty() || !reasoning.is_empty() || has_tool_calls {
                         chunks += 1;
                         if ttft.is_none() {
@@ -1051,9 +1388,15 @@ async fn stream_chat(
         (None, None)
     };
 
+    let tool_calls: Vec<AccumulatedToolCall> = tool_calls_map
+        .into_values()
+        .filter(|tc| !tc.name.is_empty())
+        .collect();
+
     Ok(StreamResult {
         metrics: RunMetrics {
             run,
+            turns: None,
             ttft_s: ttft,
             gen_s,
             total_s,
@@ -1068,6 +1411,8 @@ async fn stream_chat(
             was_cold: false,
         },
         error,
+        assistant_content,
+        tool_calls,
     })
 }
 
@@ -1372,6 +1717,7 @@ mod tests {
         StreamResult {
             metrics: RunMetrics {
                 run,
+                turns: None,
                 ttft_s,
                 gen_s: Some(1.0),
                 total_s: 1.1,
@@ -1386,6 +1732,8 @@ mod tests {
                 was_cold: false,
             },
             error: None,
+            assistant_content: String::new(),
+            tool_calls: Vec::new(),
         }
     }
 
@@ -1536,5 +1884,36 @@ mod tests {
         assert!((summaries[0].avg_tok_per_s.unwrap() - 170.0).abs() < 1e-9);
         assert!(summaries[1].avg_prefill_tok_per_s.is_none());
         assert!(summaries[1].note.is_some());
+    }
+
+    #[test]
+    fn agentic_tool_result_uses_fixture_then_fallback() {
+        let fixtures = vec![ToolResultFixture {
+            name: "track_package".into(),
+            result: serde_json::json!({"status": "In transit"}),
+        }];
+        let mut used = vec![false; fixtures.len()];
+        let call = AccumulatedToolCall {
+            id: "call_1".into(),
+            call_type: "function".into(),
+            name: "track_package".into(),
+            arguments: r#"{"tracking_number":"123"}"#.into(),
+        };
+        let res = resolve_tool_result(&call, &fixtures, &mut used);
+        assert!(used[0]);
+        assert!(res.contains("In transit"));
+
+        let other = AccumulatedToolCall {
+            id: "call_2".into(),
+            call_type: "function".into(),
+            name: "generate_qr_code".into(),
+            arguments: "".into(),
+        };
+        let fallback = resolve_tool_result(&other, &fixtures, &mut used);
+        assert!(fallback.contains("generate_qr_code"));
+
+        let msg = build_assistant_message("", &[other]);
+        assert_eq!(msg["role"], "assistant");
+        assert_eq!(msg["tool_calls"][0]["function"]["arguments"], "{}");
     }
 }

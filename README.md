@@ -49,7 +49,7 @@ see `workloads/NOTICE.md`):
 
 | preset    | what it contains                                        |
 |-----------|---------------------------------------------------------|
-| `agentic` | 8 tool-calling scenarios with OpenAI tool schemas      |
+| `agentic` | 8 multi-turn tool-calling scenarios (default 4 turns, feeds back tool results + follow-ups) |
 | `prose`   | short chat (Dolly, oasst2) + long-document tasks       |
 | `code`    | HumanEval / MBPP code generation (thinking on)         |
 
@@ -125,6 +125,7 @@ was unloaded and flags the cold start in the report.
 - `-c`, `--concurrency <N>` — concurrent requests in flight per workload (default 1)
 - `--workload <NAME>` — single preset (`agentic`, `prose`, `code`, `ctx` for prompt lengths only) or JSON file
 - `--prompt-lengths <LIST>` — comma-separated prompt lengths (default `16k,64k,128k`; `none` to skip)
+- `--agentic-turns <N>` — turns per agentic tool-calling run (default 4)
 - `--no-think` — disable thinking via `chat_template_kwargs` for reasoning models
 - `--timeout <S>` — per-request timeout in seconds (default 900)
 - `--json` — JSON output
